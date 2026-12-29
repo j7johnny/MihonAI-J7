@@ -3,6 +3,8 @@ package mihonai.translation
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.getSystemService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,7 +70,9 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         cached(key)?.let { return@withLock it }
         withContext(Dispatchers.Default) {
             val spec = settings.model.value
+            val started = SystemClock.elapsedRealtime()
             val blocks = pageReader().read(bitmap.toPixels())
+            val read = SystemClock.elapsedRealtime()
             val hasKana = blocks.any { block -> block.text.any(::isKana) }
             val wanted = if (spec.format.japaneseOnly && !hasKana) {
                 emptyList()
@@ -76,6 +80,10 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 blocks.filter { isWorthTranslating(it.text) }
             }
             val targets = if (wanted.isEmpty()) emptyList() else llm(spec).translate(wanted.map { it.text })
+            Log.i(
+                TAG,
+                "${wanted.size} blocks: OCR ${read - started} ms, LLM ${SystemClock.elapsedRealtime() - read} ms",
+            )
             val translated = wanted.zip(targets) { block, target ->
                 TranslatedBlock(
                     source = block.text,
@@ -148,6 +156,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     }
 
     companion object {
+        private const val TAG = "MihonAI"
+
         /** 辨識、分段或提示的做法改變、舊結果不該再用時加一。 */
         private const val CACHE_VERSION = 1
 

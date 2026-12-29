@@ -15,7 +15,7 @@ internal object PageEraser {
     private const val TOLERANCE = 28
 
     /** 字周圍有這麼大比例是底色，就當成素色的對話框。 */
-    private const val FLAT_RATIO = 0.8f
+    private const val FLAT_RATIO = 0.92f
 
     private const val DIFFUSION_STEPS = 48
 

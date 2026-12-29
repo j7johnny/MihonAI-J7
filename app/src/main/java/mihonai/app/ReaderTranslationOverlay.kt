@@ -73,7 +73,7 @@ fun ReaderTranslationOverlay(menuVisible: Boolean, pages: List<ReaderPage>?, cur
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 // 選單打開時讓出頂端工具列的高度
-                .padding(top = if (menuVisible) 80.dp else 12.dp, end = 12.dp),
+                .padding(top = if (menuVisible) 100.dp else 12.dp, end = 12.dp),
             enter = fadeIn(),
             exit = fadeOut(),
         ) {

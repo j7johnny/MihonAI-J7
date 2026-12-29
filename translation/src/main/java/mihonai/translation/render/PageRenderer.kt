@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.text.LineBreaker
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -13,6 +14,7 @@ import mihonai.translation.layout.Box
 import mihonai.translation.layout.TextInk
 import mihonai.translation.layout.VerticalText
 import mihonai.translation.ocr.Pixels
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
@@ -65,7 +67,11 @@ class PageRenderer {
         val original = glyphSize(block).toFloat()
         val smallest = min(original, max(MIN_TEXT_PX, image.width / 90f))
         val largest = max(smallest, original * 1.15f)
-        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = this@PageRenderer.typeface }
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = this@PageRenderer.typeface
+            // 標點的位置和部分字形依語言不同
+            textLocale = Locale.TRADITIONAL_CHINESE
+        }
 
         fun drawAll(draw: () -> Unit) {
             if (!flat) {
@@ -134,6 +140,8 @@ class PageRenderer {
             return StaticLayout.Builder.obtain(text, 0, text.length, paint, max(1, area.width))
                 .setAlignment(Layout.Alignment.ALIGN_CENTER)
                 .setIncludePad(false)
+                // 每行差不多長，不要最後一行只剩一兩個字
+                .setBreakStrategy(LineBreaker.BREAK_STRATEGY_BALANCED)
                 .build()
         }
         var low = smallest

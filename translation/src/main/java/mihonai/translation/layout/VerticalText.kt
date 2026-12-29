@@ -24,7 +24,6 @@ object VerticalText {
 
         /** 全部的欄加起來多寬、最長的一欄多高。 */
         val width: Float get() = columns * size + (columns - 1).coerceAtLeast(0) * gap
-        fun height(cells: Int): Float = minOf(rows, cells) * advance
     }
 
     /** 把一段字切成一格一格（空白不佔格，換行當作換欄）。 */
@@ -68,15 +67,17 @@ object VerticalText {
     fun vertical(s: String): String = FORMS[s] ?: s
 
     /**
-     * 用字級 [size] 把 [cells] 排進寬 [width]、高 [height] 的框：每欄能放幾格、要幾欄。
+     * 用字級 [size] 把 [cells] 排進寬 [width]、高 [height] 的框：每欄放幾格、要幾欄。
+     * 欄數相同時每欄盡量一樣長，最後一欄才不會只剩一個字。
      * 放不下（太寬或連一格都放不進）回傳 null。
      */
     fun layout(cells: List<String>, width: Float, height: Float, size: Float): Grid? {
         if (size <= 0f) return null
-        val rows = floor(height / (size * ADVANCE)).toInt()
-        if (rows < 1 || size > width) return null
-        val columns = columnsFor(cells, rows)
-        val grid = Grid(size, rows, columns)
+        val maxRows = floor(height / (size * ADVANCE)).toInt()
+        if (maxRows < 1 || size > width) return null
+        val candidates = (1..maxRows).filter { longest(cells, it) <= maxRows }
+        val columns = candidates.minOfOrNull { columnsFor(cells, it) } ?: return null
+        val grid = Grid(size, candidates.first { columnsFor(cells, it) == columns }, columns)
         return if (grid.width <= width + 0.5f) grid else null
     }
 
@@ -122,7 +123,8 @@ object VerticalText {
                 out += -1 to -1
                 continue
             }
-            if (row >= rows) {
+            // 句尾的標點不放在欄首，跟著前一個字多排一格
+            if (row >= rows && c !in NOT_AT_START) {
                 col++
                 row = 0
             }
@@ -132,6 +134,9 @@ object VerticalText {
         return out
     }
 
+    /** 最長的一欄有幾格（標點可能比 [rows] 多排一兩格）。 */
+    private fun longest(cells: List<String>, rows: Int): Int = positions(cells, rows).maxOfOrNull { it.second + 1 } ?: 0
+
     private fun columnsFor(cells: List<String>, rows: Int): Int {
         if (cells.isEmpty()) return 0
         return positions(cells, rows).maxOf { it.first } + 1
@@ -139,6 +144,8 @@ object VerticalText {
 
     /** 換欄的記號（原文的換行）。 */
     const val NEW_COLUMN = "\n"
+
+    private val NOT_AT_START = "︐︑︒︓︔︕︖﹂﹄︶︼︾﹀︺︸︙".map { it.toString() }.toSet()
 
     /** 直排用的標點（Unicode 的直排符號）。 */
     private val FORMS = mapOf(
