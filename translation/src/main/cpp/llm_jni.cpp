@@ -146,9 +146,9 @@ Java_mihonai_translation_llm_LlamaNative_nativeGenerate(JNIEnv * env, jobject, j
     env->GetByteArrayRegion(jprompt, 0, (jsize) prompt.size(), reinterpret_cast<jbyte *>(&prompt[0]));
 
     std::vector<llama_token> tokens(prompt.size() + 8);
-    // add_special=false：提示裡已經寫好模型要的特殊標記
+    // add_special=true：開頭標記由模型檔自己的設定決定要不要加（和 NPU 上的 GenieX 相同），提示裡不用寫
     const int32_t n = llama_tokenize(vocab, prompt.data(), (int32_t) prompt.size(), tokens.data(),
-                                     (int32_t) tokens.size(), false, true);
+                                     (int32_t) tokens.size(), true, true);
     if (n <= 0) {
         throw_state(env, "tokenize failed");
         return nullptr;
@@ -210,6 +210,16 @@ Java_mihonai_translation_llm_LlamaNative_nativeGenerate(JNIEnv * env, jobject, j
     jbyteArray result = env->NewByteArray((jsize) out.size());
     if (result) env->SetByteArrayRegion(result, 0, (jsize) out.size(), reinterpret_cast<const jbyte *>(out.data()));
     return result;
+}
+
+// GenieX 等 NPU 回覆時預設會空轉，佔滿一顆核心；NPU 沒有回應時還會一直轉下去。改成睡著等。
+// 每次載入模型都可能被它改回來，所以要在產生文字之前呼叫。GenieX 沒有載入時什麼都不做。
+JNIEXPORT void JNICALL
+Java_mihonai_translation_llm_LlamaNative_nativeNpuSleepWait(JNIEnv *, jobject) {
+    void * lib = dlopen("libggml-hexagon.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!lib) return;
+    if (auto * poll = (volatile int *) dlsym(lib, "opt_oppoll")) *poll = 0;
+    dlclose(lib);
 }
 
 }  // extern "C"

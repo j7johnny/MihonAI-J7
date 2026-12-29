@@ -7,7 +7,10 @@ import mihonai.translation.layout.Box
 @Serializable
 data class PageTranslation(val width: Int, val height: Int, val blocks: List<TranslatedBlock>)
 
-/** 一塊（通常是一個對話框）。[lines] 是原文每一行（直排是每一欄）的外框四角：x0, y0, x1, y1…。 */
+/**
+ * 一塊（通常是一個對話框）。[raw] 是模型原本的輸出（還沒轉成台灣用語），翻下一頁時當作前文。
+ * [lines] 是原文每一行（直排是每一欄）的外框四角：x0, y0, x1, y1…。
+ */
 @Serializable
 data class TranslatedBlock(
     val source: String,
@@ -15,4 +18,5 @@ data class TranslatedBlock(
     val box: Box,
     val vertical: Boolean,
     val lines: List<List<Float>>,
+    val raw: String = target,
 )

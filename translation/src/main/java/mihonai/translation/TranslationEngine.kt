@@ -12,14 +12,23 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import mihonai.translation.llm.CpuGenerator
 import mihonai.translation.llm.LocalLlm
+import mihonai.translation.llm.TranslatedLine
 import mihonai.translation.model.LlmSpec
 import mihonai.translation.model.ModelCatalog
 import mihonai.translation.model.ModelManager
+import mihonai.translation.model.OcrSpec
+import mihonai.translation.npu.GenieXGenerator
+import mihonai.translation.npu.Npu
+import mihonai.translation.npu.NpuException
+import mihonai.translation.npu.NpuOcr
+import mihonai.translation.npu.NpuPlan
+import mihonai.translation.npu.NpuStuckException
+import mihonai.translation.npu.QnnCompiler
 import mihonai.translation.ocr.OrtModel
 import mihonai.translation.ocr.PaddleKeys
 import mihonai.translation.ocr.PaddleOcr
-import mihonai.translation.ocr.PaddleParams
 import mihonai.translation.ocr.PageReader
 import mihonai.translation.ocr.Pixels
 import mihonai.translation.render.PageRenderer
@@ -32,7 +41,7 @@ import java.security.MessageDigest
 class NotEnoughMemoryException : IllegalStateException("Not enough memory")
 
 /**
- * 整頁漫畫的地端翻譯：找字、讀字（ONNX Runtime）→ 翻譯（llama.cpp）→ 台灣用語（OpenCC）→ 畫回原圖。
+ * 整頁漫畫的地端翻譯：找字、讀字（ONNX Runtime）→ 翻譯（llama.cpp，CPU 或 NPU）→ 台灣用語（OpenCC）→ 畫回原圖。
  * 全部在手機上執行；圖片和文字不會離開裝置。
  */
 class TranslationEngine(private val context: Context, scope: CoroutineScope) {
@@ -40,23 +49,36 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     val settings = TranslationSettings(context)
     val models = ModelManager(context, scope)
 
+    val npu = Npu(context)
+
     private val converter = OpenCC(context.assets)
     private val renderer = PageRenderer()
     private val mutex = Mutex()
     private var reader: LoadedReader? = null
     private var llm: LoadedLlm? = null
 
+    /** 這次開 App 在 NPU 上失敗過的模型，直接用 CPU。 */
+    private val npuRejected = HashSet<String>()
+
     private val cacheDirectory get() = File(context.filesDir, "ai-translation").apply { mkdirs() }
 
     val isSupported: Boolean get() = LocalLlm.isSupported
 
     fun isReady(): Boolean =
-        isSupported && models.isInstalled(ModelCatalog.ocr) && models.isInstalled(settings.model.value)
+        isSupported && models.isInstalled(settings.ocr.value) && models.isInstalled(settings.model.value)
 
     /** 圖片內容＋模型決定快取的鑰匙：同一張圖不管從哪個來源、哪個章節打開都不用重翻。 */
     fun key(image: ByteArray): String {
         val hash = MessageDigest.getInstance("SHA-256").digest(image).joinToString("") { "%02x".format(it) }
-        return "$hash-${settings.model.value.id}-v$CACHE_VERSION"
+        return "$hash-$setup"
+    }
+
+    /** 目前的模型組合。換了就是不同的譯文，要重新翻。 */
+    val setup: String get() {
+        val ocr = settings.ocr.value
+        // 預設的文字辨識不寫出來：之前翻好的快取才能繼續用
+        val suffix = if (ocr == ModelCatalog.mangaOcr) "" else "-${ocr.id}"
+        return "${settings.model.value.id}$suffix-v$CACHE_VERSION"
     }
 
     fun cached(key: String): PageTranslation? = try {
@@ -65,8 +87,12 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         null
     }
 
-    /** 翻譯一頁並存進快取。同一時間只翻一頁。 */
-    suspend fun translate(key: String, bitmap: Bitmap): PageTranslation = mutex.withLock {
+    /** 翻譯一頁並存進快取。同一時間只翻一頁。[previous]：前一頁的結果，讓人名和語氣接得上。 */
+    suspend fun translate(
+        key: String,
+        bitmap: Bitmap,
+        previous: PageTranslation? = null,
+    ): PageTranslation = mutex.withLock {
         cached(key)?.let { return@withLock it }
         withContext(Dispatchers.Default) {
             val spec = settings.model.value
@@ -79,7 +105,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             } else {
                 blocks.filter { isWorthTranslating(it.text) }
             }
-            val targets = if (wanted.isEmpty()) emptyList() else llm(spec).translate(wanted.map { it.text })
+            val targets = translate(spec, wanted.map { it.text }, previous)
             Log.i(
                 TAG,
                 "${wanted.size} blocks: OCR ${read - started} ms, LLM ${SystemClock.elapsedRealtime() - read} ms",
@@ -88,6 +114,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 TranslatedBlock(
                     source = block.text,
                     target = TaiwanTerms.toTaiwan(converter.s2twp(target)),
+                    raw = target,
                     box = block.box,
                     vertical = block.vertical,
                     lines = block.lines.map { line ->
@@ -96,6 +123,20 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 )
             }
             PageTranslation(bitmap.width, bitmap.height, translated).also { save(key, it) }
+        }
+    }
+
+    private suspend fun translate(spec: LlmSpec, lines: List<String>, previous: PageTranslation?): List<String> {
+        if (lines.isEmpty()) return emptyList()
+        val history = previous?.blocks.orEmpty().map { TranslatedLine(it.source, it.raw) }
+        return try {
+            llm(spec).translate(lines, history)
+        } catch (e: NpuException) {
+            // NPU 中途出錯：這個模型接下來都改用 CPU，這一頁重翻
+            Log.w(TAG, "NPU failed, using CPU", e)
+            npuRejected += spec.id
+            unloadLlm()
+            llm(spec).translate(lines, history)
         }
     }
 
@@ -108,31 +149,58 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     /** 放掉模型佔用的記憶體；下次翻譯時會再載入。 */
     suspend fun unload() = mutex.withLock {
+        unloadLlm()
+        // 文字辨識在 NPU 上時留著：佔的記憶體不多，而關閉 NPU 上的模型曾經讓 NPU 那一端中斷
+        if (reader?.onNpu != true) unloadReader()
+    }
+
+    private fun unloadLlm() {
         llm?.llm?.close()
         llm = null
+    }
+
+    private fun unloadReader() {
         reader?.close()
         reader = null
     }
 
-    private fun pageReader(): PageReader = (
-        reader ?: run {
-            val spec = ModelCatalog.ocr
-            val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
-            val detection = OrtModel(models.file(spec.detection), threads)
-            val recognition = OrtModel(models.file(spec.recognition), threads)
-            val keys = PaddleKeys.parseLines(models.file(spec.keys).readText())
-            LoadedReader(detection, recognition, keys).also { reader = it }
-        }
-        ).reader
+    private fun usesNpu(spec: LlmSpec) =
+        settings.useNpu.value && npu.isUsable && spec.id !in npuRejected && NpuPlan.supportsFormat(spec.file.name)
+
+    private fun pageReader(): PageReader {
+        val spec = settings.ocr.value
+        // 大模型要佔滿 NPU 的工作區，再和文字辨識共用曾經讓 NPU 沒有回應：這時文字辨識用 CPU
+        val llmSpec = settings.model.value
+        val onNpu = settings.useNpu.value && npu.isUsable && !(usesNpu(llmSpec) && NpuPlan.isBig(llmSpec.file.size))
+        reader?.let { if (it.id == spec.id && it.onNpu == onNpu) return it.reader }
+        unloadReader()
+        return LoadedReader(spec, onNpu).also { reader = it }.reader
+    }
 
     private fun llm(spec: LlmSpec): LocalLlm {
-        llm?.let { if (it.id == spec.id) return it.llm }
-        llm?.llm?.close()
-        llm = null
+        val onNpu = usesNpu(spec)
+        llm?.let { if (it.id == spec.id && it.onNpu == onNpu) return it.llm }
+        unloadLlm()
         val memory = ActivityManager.MemoryInfo()
         context.getSystemService<ActivityManager>()!!.getMemoryInfo(memory)
         if (memory.totalMem < spec.minimumRam) throw NotEnoughMemoryException()
-        return LocalLlm.load(models.file(spec.file), spec.format).also { llm = LoadedLlm(spec.id, it) }
+        val file = models.file(spec.file)
+        if (onNpu) {
+            try {
+                val generator = GenieXGenerator.load(context, npu, file, LocalLlm.CONTEXT_SIZE)
+                npu.active(spec.name)
+                return LocalLlm(generator, spec.format).also { llm = LoadedLlm(spec.id, true, it) }
+            } catch (e: NpuException) {
+                Log.w(TAG, "Cannot use the NPU for ${spec.name}", e)
+                npuRejected += spec.id
+            }
+        }
+        // 卡在 NPU 上的那一份釋放不掉，記憶體不夠再載入一份的話，整個 App 會被系統關掉
+        if (npu.isHung && (NpuPlan.isBig(file.length()) || memory.availMem < file.length() + SPARE_MEMORY)) {
+            throw NpuStuckException()
+        }
+        val generator = CpuGenerator.load(file, LocalLlm.CONTEXT_SIZE)
+        return LocalLlm(generator, spec.format).also { llm = LoadedLlm(spec.id, false, it) }
     }
 
     private fun save(key: String, translation: PageTranslation) {
@@ -144,12 +212,38 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     private fun cacheFile(key: String) = File(cacheDirectory, "$key.json")
 
-    private class LoadedLlm(val id: String, val llm: LocalLlm)
+    private class LoadedLlm(val id: String, val onNpu: Boolean, val llm: LocalLlm)
 
-    private class LoadedReader(val detection: OrtModel, val recognition: OrtModel, keys: List<String>) : AutoCloseable {
-        val reader = PageReader(PaddleOcr(detection, recognition, keys, PaddleParams.MANGA))
+    private inner class LoadedReader(spec: OcrSpec, val onNpu: Boolean) : AutoCloseable {
+        val id = spec.id
+        private val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+        private val detection = OrtModel(models.file(spec.detection), threads)
+        private val recognition = OrtModel(models.file(spec.recognition), threads)
+        private val npuOcr = if (onNpu) {
+            NpuOcr(
+                npu,
+                QnnCompiler(context),
+                File(context.filesDir, "ai-npu"),
+                spec.id,
+                models.file(spec.detection),
+                models.file(spec.recognition),
+                detection,
+                recognition,
+            )
+        } else {
+            null
+        }
+        val reader = PageReader(
+            PaddleOcr(
+                npuOcr?.detection ?: detection,
+                npuOcr?.recognition ?: recognition,
+                PaddleKeys.load(spec.keys.name, models.file(spec.keys).readText()),
+                spec.params,
+            ),
+        )
 
         override fun close() {
+            npuOcr?.close()
             detection.close()
             recognition.close()
         }
@@ -157,6 +251,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     companion object {
         private const val TAG = "MihonAI"
+        private const val SPARE_MEMORY = 700_000_000L
 
         /** 辨識、分段或提示的做法改變、舊結果不該再用時加一。 */
         private const val CACHE_VERSION = 1

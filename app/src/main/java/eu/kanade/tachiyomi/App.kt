@@ -65,6 +65,7 @@ import mihon.core.metro.GraphProvider
 import mihon.core.migration.Migration
 import mihon.core.migration.Migrator
 import mihon.telemetry.TelemetryConfig
+import mihonai.app.ChapterTranslation
 import org.conscrypt.Conscrypt
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.Preference
@@ -198,6 +199,8 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
 
         // Updates widget update
         widgetManager.init(scope)
+
+        ChapterTranslation.start(this, scope)
 
         if (!LogcatLogger.isInstalled) {
             val minLogPriority = when {

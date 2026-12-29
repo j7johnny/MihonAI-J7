@@ -66,6 +66,15 @@ object ReaderTranslation {
 
     private var worker: Job? = null
     private var unloadJob: Job? = null
+    private var isReaderOpen = false
+
+    /** 正在整話翻譯（見 [ChapterTranslation]）：這時不要放掉模型。 */
+    @Volatile
+    var isBackgroundActive = false
+        set(value) {
+            field = value
+            if (!value && !isReaderOpen) scheduleUnload()
+        }
 
     /** 由 [ReaderPage.stream] 呼叫。 */
     fun wrap(page: ReaderPage, stream: (() -> InputStream)?): (() -> InputStream)? = when (stream) {
@@ -95,6 +104,7 @@ object ReaderTranslation {
 
     /** 畫面上是 [pages] 的第 [index] 頁：先翻它，再往後翻幾頁。 */
     fun focus(pages: List<ReaderPage>, index: Int) {
+        isReaderOpen = true
         unloadJob?.cancel()
         failed.clear()
         window.value = pages.drop(index.coerceAtLeast(0)).take(1 + engine.settings.pagesAhead.value)
@@ -108,10 +118,22 @@ object ReaderTranslation {
     /** 離開閱讀器：一分鐘內沒有回來就放掉模型佔用的記憶體。 */
     fun release() {
         pause()
+        isReaderOpen = false
+        scheduleUnload()
+    }
+
+    private fun scheduleUnload() {
         unloadJob?.cancel()
         unloadJob = scope.launch {
             delay(UNLOAD_DELAY_MS)
-            engine.unload()
+            if (!isBackgroundActive) engine.unload()
+        }
+    }
+
+    /** 等到閱讀器眼前的頁都翻好了。還沒載入好的頁不用等。 */
+    suspend fun awaitIdle() {
+        while (window.value.any { it !in finished && it !in failed && it.status == Page.State.Ready }) {
+            delay(IDLE_CHECK_MS)
         }
     }
 
@@ -175,17 +197,25 @@ object ReaderTranslation {
     }
 
     /** 回傳這一頁有沒有譯文可以顯示。 */
-    private suspend fun translate(page: ReaderPage): Boolean {
-        val stream = page.stream ?: return false
+    private suspend fun translate(page: ReaderPage): Boolean = translate(page, null) {
+        _status.value = Status.Translating(page.number)
+    }?.blocks.orEmpty().isNotEmpty()
+
+    /** 不在閱讀器裡的頁（整話翻譯）。沒有東西可翻（例如動畫圖片）時回傳 null。 */
+    suspend fun translateInBackground(page: ReaderPage, previous: PageTranslation?): PageTranslation? =
+        translate(page, previous) {}
+
+    private suspend fun translate(page: ReaderPage, previous: PageTranslation?, onStart: () -> Unit): PageTranslation? {
+        val stream = page.stream ?: return null
         val bytes = withContext(Dispatchers.IO) {
             ((stream as? TranslatedStream)?.original ?: stream)().use { it.readBytes() }
         }
         val key = engine.key(bytes)
-        engine.cached(key)?.let { return it.blocks.isNotEmpty() }
-        if (ImageUtil.isAnimatedAndSupported(Buffer().write(bytes))) return false
-        val bitmap = decode(bytes) ?: return false
-        _status.value = Status.Translating(page.number)
-        return engine.translate(key, bitmap).blocks.isNotEmpty()
+        engine.cached(key)?.let { return it }
+        if (ImageUtil.isAnimatedAndSupported(Buffer().write(bytes))) return null
+        val bitmap = decode(bytes) ?: return null
+        onStart()
+        return engine.translate(key, bitmap, previous)
     }
 
     private suspend fun reload(page: ReaderPage) = withContext(Dispatchers.Main) {
@@ -224,4 +254,5 @@ object ReaderTranslation {
     private const val JPEG_QUALITY = 95
     private const val RELOAD_DELAY_MS = 50L
     private const val UNLOAD_DELAY_MS = 60_000L
+    private const val IDLE_CHECK_MS = 500L
 }

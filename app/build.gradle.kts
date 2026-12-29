@@ -134,6 +134,8 @@ android {
 
     packaging {
         jniLibs {
+            // MihonAI: the NPU runtime opens its libraries by path, so they must be extracted on install
+            useLegacyPackaging = true
             keepDebugSymbols += listOf(
                 "libandroidx.graphics.path",
                 "libarchive-jni",

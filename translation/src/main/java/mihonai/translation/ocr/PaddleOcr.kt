@@ -87,13 +87,13 @@ class PaddleOcr(
         val out = ArrayList<OcrLine>(items.size)
         var from = 0
         while (from < items.size) {
-            val rows = ROWS_PER_RUN
+            val rows = rec.rowsPerRun
             val batch = items.subList(from, min(items.size, from + rows))
             from += batch.size
             // 這一批裡最寬的決定輸入的寬度；比較窄的右邊補 0（一行一行來時，補多少由模型自己決定）
-            val minRatio = REC_MIN_WIDTH.toFloat() / REC_HEIGHT
+            val minRatio = if (rows == 1) 0f else REC_MIN_WIDTH.toFloat() / REC_HEIGHT
             val maxRatio = max(minRatio, batch.maxOf { it.ratio })
-            val width = min(REC_MAX_WIDTH, ceil(REC_HEIGHT * maxRatio).toInt())
+            val width = ceil(REC_HEIGHT * maxRatio).toInt().coerceIn(1, REC_MAX_WIDTH)
             val plane = REC_HEIGHT * width
             val input = FloatArray(batch.size * 3 * plane)
             for ((i, item) in batch.withIndex()) {
@@ -115,11 +115,10 @@ class PaddleOcr(
 
     companion object {
         // 以下的數字來自模型附的 inference.yml（PP-OCRv6_small_det / _rec；manga 版相同）
-        private val DET_MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
-        private val DET_STD = floatArrayOf(0.229f, 0.224f, 0.225f)
+        internal val DET_MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
+        internal val DET_STD = floatArrayOf(0.229f, 0.224f, 0.225f)
 
         private const val REC_HEIGHT = 48
-        private const val ROWS_PER_RUN = 8
         private const val REC_MIN_WIDTH = 320
         private const val REC_MAX_WIDTH = 2400
         private const val REC_MIN_CONFIDENCE = 0.5f

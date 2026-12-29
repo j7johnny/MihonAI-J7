@@ -1,0 +1,294 @@
+package mihonai.app
+
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.PowerManager
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.edit
+import androidx.core.content.getSystemService
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkerParameters
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.ContributesTo
+import eu.kanade.tachiyomi.data.download.DownloadProvider
+import eu.kanade.tachiyomi.data.download.model.Download
+import eu.kanade.tachiyomi.ui.reader.loader.DownloadPageLoader
+import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
+import eu.kanade.tachiyomi.util.system.buildNotificationChannel
+import eu.kanade.tachiyomi.util.system.notificationBuilder
+import eu.kanade.tachiyomi.util.system.notify
+import eu.kanade.tachiyomi.util.system.setForegroundSafely
+import eu.kanade.tachiyomi.util.system.workManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import mihon.app.di.appGraph
+import mihon.core.metro.metroGraph
+import mihonai.translation.PageTranslation
+import mihonai.translation.R
+import tachiyomi.core.common.util.system.logcat
+import tachiyomi.domain.chapter.interactor.GetChapter
+import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
+import tachiyomi.domain.manga.interactor.GetManga
+
+/** 這裡需要、但 Mihon 的 AppGraph 沒有列出來的東西。由 Metro 自動併進去，不用修改上游的檔案。 */
+@ContributesTo(AppScope::class)
+interface ChapterTranslationGraph {
+    val downloadProvider: DownloadProvider
+    val getChapter: GetChapter
+    val getChaptersByMangaId: GetChaptersByMangaId
+    val getManga: GetManga
+}
+
+/**
+ * 把已下載的章節整話先翻好。
+ *
+ * 結果和閱讀時共用同一份快取（用圖片內容當鑰匙），所以之後打開就直接是譯文。
+ * 佇列存在手機裡：中途被系統停掉、重新開機，都會從沒翻完的那一頁接著做。
+ */
+class ChapterTranslation private constructor(private val context: Context) {
+
+    data class Progress(val chapterId: Long, val title: String, val page: Int, val pages: Int, val cooling: Boolean)
+
+    private val preferences = context.getSharedPreferences("mihonai_chapters", Context.MODE_PRIVATE)
+    private val engine get() = ReaderTranslation.engine
+
+    private val _queue = MutableStateFlow(
+        preferences.getString(KEY_QUEUE, "").orEmpty().split(',').mapNotNull { it.toLongOrNull() },
+    )
+
+    /** 等著翻的章節，第一個是正在翻的。 */
+    val queue: StateFlow<List<Long>> = _queue.asStateFlow()
+
+    private val _progress = MutableStateFlow<Progress?>(null)
+    val progress: StateFlow<Progress?> = _progress.asStateFlow()
+
+    /** 章節 → 用哪一組模型翻好的；有頁面失敗時前面加上 [FAILED]。 */
+    private val _results = MutableStateFlow(
+        preferences.all.mapNotNull { (key, value) ->
+            key.removePrefix(KEY_RESULT).toLongOrNull()?.let { it to value.toString() }
+        }.toMap(),
+    )
+    val results: StateFlow<Map<Long, String>> = _results.asStateFlow()
+
+    fun enqueue(chapterIds: Collection<Long>) {
+        if (chapterIds.isEmpty()) return
+        setQueue { queue -> queue + chapterIds.filter { it !in queue } }
+        // 接在正在執行的後面：剛好翻完最後一話時加進來的也不會漏掉
+        start(ExistingWorkPolicy.APPEND_OR_REPLACE)
+    }
+
+    fun cancel(chapterId: Long) = setQueue { it - chapterId }
+
+    fun cancelAll() = setQueue { emptyList() }
+
+    fun forgetResults() {
+        preferences.edit { _results.value.keys.forEach { remove("$KEY_RESULT$it") } }
+        _results.value = emptyMap()
+    }
+
+    /** 設定（例如「只在充電時」）改變後，照新的條件重新排程。 */
+    fun reschedule() {
+        if (_queue.value.isNotEmpty()) start(ExistingWorkPolicy.REPLACE)
+    }
+
+    private fun start(policy: ExistingWorkPolicy) {
+        val constraints = Constraints.Builder()
+            .setRequiresCharging(engine.settings.onlyCharging.value)
+            .setRequiresBatteryNotLow(true)
+            .build()
+        val request = OneTimeWorkRequestBuilder<ChapterTranslationWorker>().setConstraints(constraints).build()
+        context.workManager.enqueueUniqueWork(WORK_NAME, policy, request)
+    }
+
+    private fun setQueue(change: (List<Long>) -> List<Long>) {
+        _queue.update(change)
+        preferences.edit { putString(KEY_QUEUE, _queue.value.joinToString(",")) }
+    }
+
+    private fun setResult(chapterId: Long, result: String) {
+        _results.update { it + (chapterId to result) }
+        preferences.edit { putString("$KEY_RESULT$chapterId", result) }
+    }
+
+    /** 由 [ChapterTranslationWorker] 呼叫：一話一話翻到佇列空了為止。 */
+    internal suspend fun run() {
+        ReaderTranslation.isBackgroundActive = true
+        try {
+            while (true) {
+                val chapterId = _queue.value.firstOrNull() ?: break
+                val setup = engine.setup
+                val complete = try {
+                    translateChapter(chapterId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logcat(LogPriority.ERROR, e) { "Failed to translate chapter $chapterId" }
+                    false
+                }
+                // 翻到一半被使用者取消的不算
+                if (chapterId in _queue.value) {
+                    if (complete != null) setResult(chapterId, if (complete) setup else "$FAILED$setup")
+                    setQueue { it - chapterId }
+                }
+            }
+        } finally {
+            _progress.value = null
+            ReaderTranslation.isBackgroundActive = false
+        }
+    }
+
+    /** 回傳是不是每一頁都成功；章節已經不在了回傳 null。 */
+    private suspend fun translateChapter(chapterId: Long): Boolean? {
+        val graph = context.metroGraph<ChapterTranslationGraph>()
+        val chapter = graph.getChapter.await(chapterId) ?: return null
+        val manga = graph.getManga.await(chapter.mangaId) ?: return null
+        val source = context.appGraph.sourceManager.getOrStub(manga.source)
+        val downloads = context.appGraph.downloadManager
+        if (!downloads.isChapterDownloadedOnDisk(chapter.name, chapter.scanlator, chapter.url, manga.title, source)) {
+            return null
+        }
+
+        val loader = DownloadPageLoader(ReaderChapter(chapter), manga, source, downloads, graph.downloadProvider)
+        try {
+            val pages = loader.getPages()
+            val title = "${manga.title} - ${chapter.name}"
+            var previous: PageTranslation? = null
+            var complete = true
+            for ((index, page) in pages.withIndex()) {
+                if (chapterId !in _queue.value) return null
+                val progress = Progress(chapterId, title, index + 1, pages.size, cooling = false)
+                _progress.value = progress
+                // 正在看漫畫的話，先把那邊眼前的頁翻完
+                ReaderTranslation.awaitIdle()
+                coolDown { _progress.value = progress.copy(cooling = true) }
+                _progress.value = progress
+                try {
+                    previous = ReaderTranslation.translateInBackground(page, previous)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logcat(LogPriority.ERROR, e) { "Failed to translate page ${page.number} of $title" }
+                    complete = false
+                }
+            }
+            return complete
+        } finally {
+            loader.recycle()
+        }
+    }
+
+    /** 整話連續翻會讓手機很燙：系統回報過熱時先停下來等。 */
+    private suspend fun coolDown(onWait: () -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val power = context.getSystemService<PowerManager>()!!
+        while (power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+            onWait()
+            delay(COOL_DOWN_MS)
+        }
+    }
+
+    /** 沒翻完的接著做，並留意新下載好的章節。 */
+    private fun observe(scope: CoroutineScope) {
+        if (_queue.value.isNotEmpty()) start(ExistingWorkPolicy.KEEP)
+        context.appGraph.downloadManager.statusFlow()
+            .filter { it.status == Download.State.DOWNLOADED }
+            .onEach {
+                if (engine.settings.translateDownloads.value && engine.isReady()) enqueue(listOf(it.chapter.id))
+            }
+            .launchIn(scope)
+    }
+
+    companion object {
+        const val FAILED = "!"
+        private const val WORK_NAME = "MihonAIChapterTranslation"
+        private const val KEY_QUEUE = "queue"
+        private const val KEY_RESULT = "chapter_"
+        private const val COOL_DOWN_MS = 15_000L
+
+        @Volatile
+        private var instance: ChapterTranslation? = null
+
+        fun get(context: Context): ChapterTranslation = instance ?: synchronized(this) {
+            instance ?: ChapterTranslation(context.applicationContext).also { instance = it }
+        }
+
+        /** App 啟動時呼叫。 */
+        fun start(context: Context, scope: CoroutineScope) = get(context).observe(scope)
+    }
+}
+
+/** 在背景執行 [ChapterTranslation]，並用通知顯示進度。 */
+class ChapterTranslationWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+
+    private val translation = ChapterTranslation.get(context)
+
+    override suspend fun doWork(): Result {
+        if (translation.queue.value.isEmpty()) return Result.success()
+        NotificationManagerCompat.from(applicationContext).createNotificationChannel(
+            buildNotificationChannel(CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW) {
+                setName(applicationContext.getString(R.string.mihonai_channel))
+                setShowBadge(false)
+            },
+        )
+        if (!ReaderTranslation.engine.isReady()) return Result.failure()
+        setForegroundSafely()
+        withContext(Dispatchers.Default) {
+            val updates = translation.progress
+                .onEach { if (it != null) applicationContext.notify(NOTIFICATION, notification()) }
+                .launchIn(this)
+            try {
+                translation.run()
+            } finally {
+                updates.cancel()
+            }
+        }
+        return Result.success()
+    }
+
+    override suspend fun getForegroundInfo() = ForegroundInfo(
+        NOTIFICATION,
+        notification(),
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
+    )
+
+    private fun notification() = applicationContext.notificationBuilder(CHANNEL) {
+        val progress = translation.progress.value
+        setSmallIcon(android.R.drawable.ic_menu_edit)
+        setContentTitle(progress?.title ?: applicationContext.getString(R.string.mihonai_channel))
+        if (progress != null) {
+            setContentText(progress.describe(applicationContext, translation.queue.value.size))
+            setProgress(progress.pages, progress.page, false)
+        }
+        setContentIntent(DownloadedTranslationActivity.pendingIntent(applicationContext))
+        setOngoing(true)
+        setOnlyAlertOnce(true)
+    }.build()
+
+    private companion object {
+        const val CHANNEL = "mihonai_translation"
+        const val NOTIFICATION = -9001
+    }
+}
+
+internal fun ChapterTranslation.Progress.describe(context: Context, queued: Int): String = if (cooling) {
+    context.getString(R.string.mihonai_downloads_cooling)
+} else {
+    context.getString(R.string.mihonai_downloads_progress, page, pages, queued)
+}

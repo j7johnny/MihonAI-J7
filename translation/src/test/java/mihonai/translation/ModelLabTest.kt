@@ -1,0 +1,98 @@
+package mihonai.translation
+
+import io.kotest.matchers.collections.shouldNotContain
+import io.kotest.matchers.doubles.shouldBeGreaterThan
+import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.runBlocking
+import mihonai.translation.llm.LocalLlm
+import mihonai.translation.llm.PromptFormat
+import mihonai.translation.llm.TextGenerator
+import mihonai.translation.llm.TranslatedLine
+import mihonai.translation.model.ModelCatalog
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
+import java.io.File
+import java.security.MessageDigest
+
+/** 用真正的模型翻一頁台詞（`.github/workflows/mihonai-models.yml`）；平常的測試不會執行。 */
+@EnabledIfEnvironmentVariable(named = "MIHONAI_LAB_MODEL", matches = ".+")
+class ModelLabTest {
+
+    private val directory = File(System.getenv("MIHONAI_LAB_DIRECTORY").orEmpty())
+    private val llama = File(System.getenv("MIHONAI_LAB_LLAMA").orEmpty(), "llama-completion")
+
+    private val pages = listOf(
+        listOf("おい、本気で言ってるのか？", "当たり前だろ。俺を誰だと思ってる", "お前はいつもそうだな…", "行くぞ、美咲！"),
+        listOf(
+            "ちょっと待ってよ、健太くん！",
+            "ここは俺に任せて先に行け",
+            "そんなことできるわけないでしょ！",
+            "ドドドドド",
+            "まさか…あいつが生きていたなんて",
+            "三年前のあの日、確かに死んだはずだ",
+            "ふん、相変わらず騒がしい連中だ",
+            "お兄ちゃん、お腹すいた～",
+        ),
+    )
+
+    @Test
+    fun `translates a page line by line`(): Unit = runBlocking {
+        val spec = ModelCatalog.llms.single { it.id == System.getenv("MIHONAI_LAB_MODEL") }
+        val model = File(directory, spec.file.name)
+        ProcessBuilder("curl", "-sSfL", "-o", model.path, spec.file.url).inheritIO().start().waitFor() shouldBe 0
+        model.length() shouldBe spec.file.size
+        sha256(model) shouldBe spec.file.sha256
+
+        var calls = 0
+        val generator = object : TextGenerator {
+            override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
+                calls++
+                return complete(model, prompt, maxTokens, format)
+            }
+
+            override fun close() = Unit
+        }
+        val result = File(directory, "result.md")
+        result.writeText("### ${spec.name}\n\n| 原文 | 譯文 |\n|---|---|\n")
+        var previous = emptyList<TranslatedLine>()
+        val targets = pages.flatMap { page ->
+            val lines = LocalLlm(generator, spec.format).translate(page, previous)
+            previous = page.zip(lines, ::TranslatedLine)
+            previous.forEach { result.appendText("| ${it.source} | ${it.target.replace("|", "\\|")} |\n") }
+            lines
+        }
+        result.appendText("\n${pages.size} 頁呼叫模型 $calls 次（一次翻完一頁就是 ${pages.size} 次）\n")
+
+        targets.size shouldBe pages.sumOf { it.size }
+        targets shouldNotContain ""
+        // 沒有照抄日文
+        targets.count { line -> line.none { it in 'ぁ'..'ん' } } / targets.size.toDouble() shouldBeGreaterThan 0.8
+    }
+
+    private fun complete(model: File, prompt: String, maxTokens: Int, format: PromptFormat): String {
+        val input = File(directory, "prompt.txt").apply { writeText(prompt + "\n") } // -f 會去掉最後一個換行
+        val process = ProcessBuilder(
+            llama.path, "-m", model.path, "-f", input.path, "-n", "$maxTokens", "-c", "${LocalLlm.CONTEXT_SIZE}",
+            "--temp", "${format.temperature}", "--top-k", "${format.topK}", "--top-p", "${format.topP}",
+            "--min-p", "0", "--repeat-penalty", "${format.repeatPenalty}", "--seed", "42",
+            "--no-display-prompt", "-no-cnv", "--simple-io",
+        ).redirectError(File(directory, "llama.log")).start()
+        process.outputStream.close()
+        val output = process.inputStream.bufferedReader().readText()
+        process.waitFor() shouldBe 0
+        return output.replace("[end of text]", "")
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(1 shl 20)
+        file.inputStream().use { input ->
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}

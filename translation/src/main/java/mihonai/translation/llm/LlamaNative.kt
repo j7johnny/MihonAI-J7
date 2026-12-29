@@ -14,6 +14,9 @@ internal object LlamaNative {
 
     private external fun nativeInit(): Boolean
 
+    /** 讓 NPU 的執行環境（GenieX）等待時睡著，不要空轉。 */
+    external fun nativeNpuSleepWait()
+
     /** 失敗時回傳 0。 */
     external fun nativeLoad(path: String, contextSize: Int, threads: Int): Long
 

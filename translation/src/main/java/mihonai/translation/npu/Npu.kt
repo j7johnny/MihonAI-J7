@@ -1,0 +1,127 @@
+package mihonai.translation.npu
+
+import android.content.Context
+import android.os.Build
+import android.system.ErrnoException
+import android.system.Os
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+
+/** NPU 不能用或中途出錯；呼叫端改用 CPU。 */
+class NpuException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** NPU 沒有回應，而且記憶體不夠再用 CPU 載入一份：要重新開啟 App。 */
+class NpuStuckException : IllegalStateException("NPU stuck")
+
+sealed interface NpuState {
+    /** 不是支援的 Snapdragon。 */
+    data object Unsupported : NpuState
+    data object Idle : NpuState
+    data class Active(val detail: String) : NpuState
+
+    /** 這次開 App 期間不再使用。 */
+    data class Failed(val reason: String) : NpuState
+}
+
+/**
+ * NPU（Snapdragon 的 Hexagon）這次開 App 期間能不能用。
+ *
+ * NPU 只是比較快的替身，任何問題都要能退回 CPU：
+ *  - 執行環境等 NPU 回覆時沒有逾時，所以都放在另一條執行緒，太久沒回應就放棄（[hang]）。
+ *  - NPU 的驅動程式可能讓整個 App 直接被關掉，接不到例外：容易出事的步驟先留下記號（[guarded]），
+ *    下次開啟時看到記號還在，那一次就只用 CPU，不會一打開就又閃退。
+ */
+class Npu internal constructor(supported: Boolean, private val marker: File) {
+
+    constructor(context: Context) : this(isSupported(context), File(context.filesDir, "npu-busy")) {
+        if (state.value == NpuState.Unsupported) return
+        try {
+            val directory = context.applicationInfo.nativeLibraryDir
+            // NPU 那一端的程式也放在 App 裡，要告訴驅動程式去哪裡找
+            Os.setenv("ADSP_LIBRARY_PATH", "$directory;/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/dsp", true)
+            Os.setenv("GGML_HEXAGON_OPPOLL", "0", true)
+            Os.setenv("GGML_HEXAGON_DEVICES", "${NpuPlan.MAX_SESSIONS}", true)
+        } catch (e: ErrnoException) {
+            fail(e.toString())
+        }
+    }
+
+    private val _state = MutableStateFlow(if (supported) NpuState.Idle else NpuState.Unsupported)
+    val state: StateFlow<NpuState> = _state.asStateFlow()
+
+    /** 沒有回應過：卡住的執行緒還在用那些模型，不能釋放。 */
+    @Volatile
+    var isHung = false
+        private set
+
+    val isUsable: Boolean get() = when (state.value) {
+        NpuState.Unsupported, is NpuState.Failed -> false
+        else -> true
+    }
+
+    private val runner = Executors.newCachedThreadPool { Thread(it, "mihonai-npu").apply { isDaemon = true } }
+
+    init {
+        if (supported && marker.exists()) {
+            val step = marker.readText()
+            marker.delete()
+            fail("closed during: $step")
+        }
+    }
+
+    internal fun active(detail: String) {
+        if (isUsable) _state.value = NpuState.Active(detail)
+    }
+
+    internal fun fail(reason: String) {
+        _state.value = NpuState.Failed(reason)
+    }
+
+    internal fun hang(step: String): NpuException {
+        isHung = true
+        fail("no response: $step")
+        return NpuException("NPU did not respond: $step")
+    }
+
+    /** 執行 [block]，最多等 [timeoutMs]。任何失敗都是 [NpuException]。 */
+    internal fun <T> run(step: String, timeoutMs: Long, block: () -> T): T {
+        if (!isUsable) throw NpuException("NPU unavailable")
+        val result = runner.submit(block)
+        return try {
+            result.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (e: ExecutionException) {
+            throw NpuException("$step: ${e.cause?.message}", e.cause)
+        } catch (_: TimeoutException) {
+            throw hang(step)
+        }
+    }
+
+    internal inline fun <T> guarded(step: String, block: () -> T): T {
+        mark(step)
+        try {
+            return block()
+        } finally {
+            unmark()
+        }
+    }
+
+    internal fun mark(step: String) = marker.writeText(step)
+
+    internal fun unmark() {
+        marker.delete()
+    }
+
+    private companion object {
+        fun isSupported(context: Context): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" &&
+                Build.SOC_MANUFACTURER in setOf("QTI", "Qualcomm") &&
+                File(context.applicationInfo.nativeLibraryDir, "libgeniex.so").exists()
+    }
+}

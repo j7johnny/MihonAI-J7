@@ -63,12 +63,11 @@ jobs:
       - name: Build
         run: ./gradlew assembleRelease
 
-      # CPU 後端是執行時才載入的，漏掉了編譯不會報錯，要裝到手機上才會發現
-      - name: Check native libraries
+      - name: Check APK contents
         run: |
           cd app/build/outputs/apk/release
-          unzip -l app-arm64-v8a-release.apk | grep -q 'lib/arm64-v8a/libggml-cpu-android_armv8.6_1.so'
-          unzip -l app-x86_64-release.apk | grep -q 'lib/x86_64/libggml-cpu-haswell.so'
+          python3 "$GITHUB_WORKSPACE/.github/mihonai/check_apk.py" app-arm64-v8a-release.apk app-x86_64-release.apk
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs app-arm64-v8a-release.apk
 
       - uses: actions/upload-artifact@v7
         with:

@@ -3,6 +3,7 @@ package mihonai.translation.ocr
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import android.system.Os
 import java.io.File
 import java.nio.FloatBuffer
 
@@ -22,12 +23,23 @@ interface OcrModel : AutoCloseable {
 
     /** 只要最後一維的最大值：回傳的形狀是原本去掉最後一維再加上 2（位置、機率）。 */
     fun runArgmax(input: FloatArray, shape: IntArray): Tensor
+
+    /** 一次給幾行字最快。 */
+    val rowsPerRun: Int get() = 8
+}
+
+internal object OnnxRuntime {
+    /** 官方的 ONNX Runtime 預設會把使用統計傳給 Microsoft：載入之前先關掉（負責連網的類別也沒有打包進來）。 */
+    val environment: OrtEnvironment by lazy {
+        Os.setenv("ORT_DISABLE_TELEMETRY", "1", true)
+        OrtEnvironment.getEnvironment().also { it.setTelemetry(false) }
+    }
 }
 
 /** 用 ONNX Runtime 在 CPU 上執行的模型。 */
 class OrtModel(file: File, threads: Int) : OcrModel {
 
-    private val environment = OrtEnvironment.getEnvironment()
+    private val environment = OnnxRuntime.environment
     private val session = OrtSession.SessionOptions().use { options ->
         options.setIntraOpNumThreads(threads)
         options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)

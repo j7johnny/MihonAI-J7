@@ -1,8 +1,10 @@
 package mihonai.translation.llm
 
 /**
- * 每個模型訓練時用的提示格式，以及官方建議的取樣參數。
+ * 每個模型訓練時用的提示格式，以及官方建議的取樣參數（照 jp-translator 實測過的設定）。
  * 一頁的對話框一起翻（一行一個），模型看得到前後文，人稱和語氣才會一致，也比一句一句翻快。
+ *
+ * 提示裡不寫開頭標記（BOS）：需要的模型由 llama.cpp 依模型檔的設定自己加。
  */
 enum class PromptFormat(
     val temperature: Float,
@@ -10,51 +12,155 @@ enum class PromptFormat(
     val topP: Float,
     val repeatPenalty: Float,
     /** 只會翻日文的模型遇到沒有假名的頁面（例如本來就是中文）會直接跳過。 */
-    val japaneseOnly: Boolean,
+    val japaneseOnly: Boolean = false,
+    /** 一次最多翻幾行。 */
+    val linesTogether: Int = 12,
+    /** 每行加上編號：不是專門一行對一行訓練的模型，有編號才不會漏行。 */
+    private val numbered: Boolean = false,
 ) {
     /** SakuraLLM GalTransl：漫畫、視覺小說專用，日文 → 簡體中文（之後由 OpenCC 轉成台灣用語）。 */
     GALTRANSL(temperature = 0.3f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f, japaneseOnly = true) {
-        override fun prompt(lines: List<String>, history: List<String>) = buildString {
+        override fun compose(text: String, history: List<TranslatedLine>, single: Boolean) = buildString {
             append("<|im_start|>system\n")
             append("你是一个视觉小说翻译模型，可以通顺地使用给定的术语表以指定的风格将日文翻译成简体中文，")
             append("并联系上下文正确使用人称代词，注意不要混淆使役态和被动态的主语和宾语，")
             append("不要擅自添加原文中没有的特殊符号，也不要擅自增加或减少换行。")
             append("<|im_end|>\n<|im_start|>user\n")
-            if (history.isNotEmpty()) append("历史翻译：").append(history.joinToString("\n")).append('\n')
+            if (history.isNotEmpty()) append("历史翻译：").append(history.joinToString("\n") { it.target }).append('\n')
             append("参考以下术语表（可为空，格式为src->dst #备注）：\n\n")
             append("根据以上术语表的对应关系和备注，结合历史剧情和上下文，将下面的文本从日文翻译成简体中文：\n")
-            append(lines.joinToString("\n"))
+            append(text)
             append("<|im_end|>\n<|im_start|>assistant\n")
         }
-
-        override fun parse(output: String) = output.trim().lines().map { it.trim() }.filter { it.isNotEmpty() }
     },
 
-    /** 騰訊 Hy-MT3 1.8B：較小較快，原文不限日文。 */
-    HY_MT3(temperature = 0.7f, topK = 20, topP = 0.6f, repeatPenalty = 1.05f, japaneseOnly = false) {
-        override fun prompt(lines: List<String>, history: List<String>) = buildString {
-            append("<｜hy_begin▁of▁sentence｜><｜hy_User｜>")
-            if (lines.size == 1) {
-                append("将以下文本翻译为繁体中文，注意只需要输出翻译后的结果，不要额外解释：\n\n").append(lines[0])
-            } else {
-                append("将以下字幕逐行翻译为繁体中文，保持行数和编号不变，只输出翻译后的结果：\n\n")
-                append(lines.withIndex().joinToString("\n") { (i, line) -> "${i + 1}. $line" })
+    /** SakuraLLM Sakura v2：輕小說的日翻中。前文要做成上一輪對話，模型才知道那不用翻。 */
+    SAKURA(temperature = 0.3f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f, japaneseOnly = true) {
+        override fun compose(text: String, history: List<TranslatedLine>, single: Boolean) = buildString {
+            val ask = "将下面的日文文本翻译成中文："
+            if (history.isNotEmpty()) {
+                append("<|im_start|>user\n$ask").append(history.joinToString("\n") { it.source })
+                append("<|im_end|>\n<|im_start|>assistant\n").append(history.joinToString("\n") { it.target })
+                append("<|im_end|>\n")
             }
-            append("<｜hy_Assistant｜>")
+            append("<|im_start|>user\n$ask$text<|im_end|>\n<|im_start|>assistant\n")
         }
+    },
 
-        override fun parse(output: String) = output.trim().lines()
-            .map { it.trim().replace(NUMBER, "") }
-            .filter { it.isNotEmpty() }
+    /** 騰訊 Hy-MT3 1.8B。 */
+    HY_MT3(temperature = 0.7f, topK = 20, topP = 0.6f, repeatPenalty = 1.05f, numbered = true) {
+        override fun compose(text: String, history: List<TranslatedLine>, single: Boolean) =
+            "<｜hy_begin▁of▁sentence｜><｜hy_User｜>${hunyuan(text, history, single)}<｜hy_Assistant｜>"
+    },
+
+    /** 騰訊 Hy-MT3 7B：指令相同，但對話標記換了一套。 */
+    HY_MT3_7B(temperature = 0.7f, topK = 20, topP = 0.6f, repeatPenalty = 1.05f, numbered = true) {
+        override fun compose(text: String, history: List<TranslatedLine>, single: Boolean) =
+            "${hunyuan(text, history, single)}<|extra_0|>"
+    },
+
+    /** Preferred Networks PLaMo 3 Translate（PFML3 格式）。 */
+    PLAMO(temperature = 0f, topK = 1, topP = 1f, repeatPenalty = 1f) {
+        override fun compose(text: String, history: List<TranslatedLine>, single: Boolean) = buildString {
+            append("<|plamo:tag|>dataset<|plamo:msg|>translation")
+            if (history.isNotEmpty()) {
+                append("<|plamo:tag|>context<|plamo:msg|>").append(history.joinToString("\n") { it.source })
+            }
+            append("<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>ja<|plamo:msg|>").append(text)
+            append("<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>zh-hant<|plamo:msg|>")
+        }
+    },
+
+    /** Bilibili Index-Translate：ChatML、不思考。沒有放前文的格式。 */
+    INDEX_TRANSLATE(temperature = 0f, topK = 1, topP = 1f, repeatPenalty = 1f) {
+        override fun compose(text: String, history: List<TranslatedLine>, single: Boolean) =
+            "<|im_start|>user\n请将以下文本翻译为中文，直接输出翻译结果，不要进行任何解释。\n\n$text<|im_end|>\n" +
+                "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    },
+
+    /** Google TranslateGemma。沒有放前文的格式。 */
+    TRANSLATE_GEMMA(temperature = 0.3f, topK = 64, topP = 0.95f, repeatPenalty = 1f) {
+        override fun compose(text: String, history: List<TranslatedLine>, single: Boolean) =
+            "<start_of_turn>user\n" +
+                "You are a professional Japanese (ja) to Chinese (zh-TW) translator. " +
+                "Your goal is to accurately convey the meaning and nuances of the original Japanese text " +
+                "while adhering to Chinese grammar, vocabulary, and cultural sensitivities.\n" +
+                "Produce only the Chinese translation, without any additional explanations or commentary. " +
+                "Please translate the following Japanese text into Chinese:\n\n\n" +
+                "$text<end_of_turn>\n<start_of_turn>model\n"
+    },
+
+    /** Google Gemma 4（一般聊天模型）。 */
+    GEMMA(temperature = 0.4f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f, numbered = true) {
+        override fun compose(text: String, history: List<TranslatedLine>, single: Boolean) =
+            "<|turn>system\n${chatSystem(history, single)}<turn|>\n<|turn>user\n$text<turn|>\n<|turn>model\n"
+    },
+
+    /** 阿里巴巴 Qwen3.5（一般聊天模型）：ChatML、不思考。 */
+    QWEN(temperature = 0.4f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f, numbered = true) {
+        override fun compose(text: String, history: List<TranslatedLine>, single: Boolean) =
+            "<|im_start|>system\n${chatSystem(history, single)}<|im_end|>\n<|im_start|>user\n$text<|im_end|>\n" +
+                "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     },
     ;
 
-    abstract fun prompt(lines: List<String>, history: List<String>): String
+    protected abstract fun compose(text: String, history: List<TranslatedLine>, single: Boolean): String
 
-    /** 模型的輸出 → 一行一句。行數和原文不同時，呼叫端會改成一句一句翻。 */
-    abstract fun parse(output: String): List<String>
+    fun prompt(lines: List<String>, history: List<TranslatedLine>): String {
+        // 原文裡就算出現像特殊標記的字，也不能變成模型的指令
+        val clean = lines.map { it.replace(MARKER, "") }
+        val text = if (numbered && lines.size > 1) {
+            clean.withIndex().joinToString("\n") { (i, line) -> "${i + 1}. $line" }
+        } else {
+            clean.joinToString("\n")
+        }
+        return compose(text, history, lines.size == 1)
+    }
 
-    private companion object {
-        val NUMBER = Regex("^\\d+\\s*[.．、:：]\\s*")
+    /** 模型的輸出 → 一行一句。對不回 [count] 句時回傳 null，呼叫端會改成一句一句翻。 */
+    fun parse(output: String, count: Int): List<String>? {
+        val lines = output.replace(MARKER, "").lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (count == 1) return lines.takeIf { it.isNotEmpty() }
+        if (numbered) {
+            val byNumber = lines.mapNotNull { line ->
+                NUMBER.find(line)?.let { it.groupValues[1].toInt() to line.substring(it.range.last + 1).trim() }
+            }.toMap()
+            return List(count) { byNumber[it + 1]?.takeIf(String::isNotEmpty) ?: return null }
+        }
+        return lines.takeIf { it.size == count }
+    }
+
+    protected companion object {
+        val NUMBER = Regex("^(\\d{1,2})\\s*[.．、:：]\\s*")
+        val MARKER = Regex("<[|｜][^<>]*[|｜]?>|<[^<>|]*\\|>|</?think>|<(start|end)_of_turn>")
+
+        fun hunyuan(text: String, history: List<TranslatedLine>, single: Boolean): String {
+            if (history.isEmpty()) {
+                return if (single) {
+                    "将以下文本翻译为繁体中文，注意只需要输出翻译后的结果，不要额外解释：\n\n$text"
+                } else {
+                    "将以下字幕逐行翻译为繁体中文，保持行数和编号不变，只输出翻译后的结果：\n\n$text"
+                }
+            }
+            val ask = if (single) "文本翻译成繁体中文" else "字幕逐行翻译成繁体中文，保持行数和编号不变"
+            return history.joinToString("\n") { it.source } +
+                "\n参考上面的信息，把下面的$ask，注意不需要翻译上文，也不要额外解释：\n$text"
+        }
+
+        // 小模型看到中文指示常把日文照抄回來；英文指示、使用者訊息只放原文最穩定
+        fun chatSystem(history: List<TranslatedLine>, single: Boolean) = buildString {
+            append("You are a professional manga translator. Translate the user's text into Traditional Chinese ")
+            append("as used in Taiwan (never Simplified characters). Keep the tone of the original. ")
+            append("Reply with the translation only: no quotes, notes, romanization or alternatives. ")
+            append("The text was read by OCR and may contain errors; translate the most plausible meaning.")
+            if (!single) {
+                append(" Each numbered line is one speech bubble. ")
+                append("Translate every line and keep the same numbers, one line each.")
+            }
+            if (history.isNotEmpty()) {
+                append("\n\nEarlier lines (for context only, do not translate):\n")
+                append(history.joinToString("\n") { "${it.source} → ${it.target}" })
+            }
+        }
     }
 }

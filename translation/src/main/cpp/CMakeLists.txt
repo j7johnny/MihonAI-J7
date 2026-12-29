@@ -36,6 +36,17 @@ FetchContent_Declare(llama
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(llama)
 
+# 改名成 libp*.so：NPU 用的 GenieX 自己也附了一份 llama.cpp（libllama.so、libggml*.so），同一個 APK 裡不能撞名
+foreach(_dir IN ITEMS "${llama_SOURCE_DIR}/src" "${llama_SOURCE_DIR}/ggml/src")
+    get_property(_targets DIRECTORY "${_dir}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_t IN LISTS _targets)
+        get_target_property(_type ${_t} TYPE)
+        if(_type MATCHES "^(SHARED|MODULE)_LIBRARY$")
+            set_target_properties(${_t} PROPERTIES OUTPUT_NAME "p${_t}")
+        endif()
+    endforeach()
+endforeach()
+
 add_library(mihonai-llm SHARED llm_jni.cpp)
 target_compile_options(mihonai-llm PRIVATE -Wall -Wextra)
 target_link_libraries(mihonai-llm PRIVATE llama ggml log)
@@ -46,7 +57,7 @@ get_property(_cpu_variants DIRECTORY "${llama_SOURCE_DIR}/ggml/src" PROPERTY BUI
 set(_cpu_names "")
 foreach(_t IN LISTS _cpu_variants)
     if(_t MATCHES "^ggml-cpu-" AND NOT _t MATCHES "-feats$")
-        list(APPEND _cpu_names "\"lib${_t}.so\"")
+        list(APPEND _cpu_names "\"libp${_t}.so\"")
     endif()
 endforeach()
 list(JOIN _cpu_names "," _cpu_names)

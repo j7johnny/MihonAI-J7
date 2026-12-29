@@ -45,11 +45,12 @@ import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihonai.translation.NotEnoughMemoryException
 import mihonai.translation.R
-import mihonai.translation.model.LlmSpec
 import mihonai.translation.model.ModelCatalog
 import mihonai.translation.model.ModelManager
 import mihonai.translation.model.ModelSpec
 import mihonai.translation.model.ModelState
+import mihonai.translation.npu.NpuState
+import mihonai.translation.npu.NpuStuckException
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.presentation.core.components.material.Scaffold
 import java.io.IOException
@@ -90,7 +91,12 @@ private fun TranslationSettings() {
     val settings = engine.settings
     val enabled by settings.enabled.collectAsState()
     val model by settings.model.collectAsState()
+    val ocr by settings.ocr.collectAsState()
+    val useNpu by settings.useNpu.collectAsState()
+    val npuState by engine.npu.state.collectAsState()
     val pagesAhead by settings.pagesAhead.collectAsState()
+    val translateDownloads by settings.translateDownloads.collectAsState()
+    val onlyCharging by settings.onlyCharging.collectAsState()
     val states by engine.models.states.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -106,26 +112,54 @@ private fun TranslationSettings() {
 
     fun toast(message: Int) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
 
+    SwitchItem(R.string.mihonai_enable, stringResource(R.string.mihonai_enable_summary), enabled) {
+        settings.setEnabled(it)
+        ReaderTranslation.onSettingsChanged()
+    }
+
+    Header(R.string.mihonai_header_downloads)
     ListItem(
-        headlineContent = { Text(stringResource(R.string.mihonai_enable)) },
-        supportingContent = { Text(stringResource(R.string.mihonai_enable_summary)) },
-        trailingContent = {
-            Switch(
-                checked = enabled,
-                onCheckedChange = {
-                    settings.setEnabled(it)
-                    ReaderTranslation.onSettingsChanged()
-                },
-            )
-        },
+        modifier = Modifier.clickable { context.startActivity(DownloadedTranslationActivity.newIntent(context)) },
+        headlineContent = { Text(stringResource(R.string.mihonai_downloads)) },
+        supportingContent = { Text(stringResource(R.string.mihonai_downloads_summary)) },
+    )
+    SwitchItem(
+        R.string.mihonai_downloads_auto,
+        stringResource(R.string.mihonai_downloads_auto_summary),
+        translateDownloads,
+        onChange = settings::setTranslateDownloads,
+    )
+    SwitchItem(R.string.mihonai_downloads_charging, null, onlyCharging) {
+        settings.setOnlyCharging(it)
+        ChapterTranslation.get(context).reschedule()
+    }
+
+    Header(R.string.mihonai_header_speed)
+    val npuSummary = when (val state = npuState) {
+        NpuState.Unsupported -> stringResource(R.string.mihonai_npu_unsupported)
+        NpuState.Idle -> stringResource(R.string.mihonai_npu_summary)
+        is NpuState.Active -> stringResource(R.string.mihonai_npu_active, state.detail)
+        is NpuState.Failed -> stringResource(R.string.mihonai_npu_failed, state.reason)
+    }
+    SwitchItem(
+        R.string.mihonai_npu,
+        npuSummary,
+        checked = useNpu && npuState != NpuState.Unsupported,
+        enabled = npuState != NpuState.Unsupported,
+        onChange = settings::setUseNpu,
     )
 
     Header(R.string.mihonai_header_ocr)
-    ModelItem(ModelCatalog.ocr, R.string.mihonai_model_ocr, states[ModelCatalog.ocr.id], engine.models)
+    for (spec in ModelCatalog.ocrs) {
+        ModelItem(spec, states[spec.id], engine.models, selected = ocr.id == spec.id) {
+            settings.setOcr(spec)
+            ReaderTranslation.onSettingsChanged()
+        }
+    }
 
     Header(R.string.mihonai_header_llm)
     for (spec in ModelCatalog.llms) {
-        ModelItem(spec, spec.description(), states[spec.id], engine.models, selected = model.id == spec.id) {
+        ModelItem(spec, states[spec.id], engine.models, selected = model.id == spec.id) {
             settings.setModel(spec)
             ReaderTranslation.onSettingsChanged()
         }
@@ -166,6 +200,7 @@ private fun TranslationSettings() {
         modifier = Modifier.clickable {
             scope.launch {
                 withContext(Dispatchers.IO) { engine.clearCache() }
+                ChapterTranslation.get(context).forgetResults()
                 ReaderTranslation.onSettingsChanged()
                 toast(R.string.mihonai_cache_cleared)
             }
@@ -196,21 +231,20 @@ private fun Header(title: Int) {
 @Composable
 private fun ModelItem(
     spec: ModelSpec,
-    description: Int,
     state: ModelState?,
     models: ModelManager,
-    selected: Boolean = false,
-    onSelect: (() -> Unit)? = null,
+    selected: Boolean,
+    onSelect: () -> Unit,
 ) {
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
     ListItem(
-        modifier = if (onSelect != null) Modifier.clickable(onClick = onSelect) else Modifier,
-        leadingContent = onSelect?.let { { RadioButton(selected = selected, onClick = it) } },
+        modifier = Modifier.clickable(onClick = onSelect),
+        leadingContent = { RadioButton(selected = selected, onClick = onSelect) },
         headlineContent = { Text(spec.name) },
         supportingContent = {
             Column {
-                Text(stringResource(description))
+                Text(stringResource(spec.description))
                 val size = Formatter.formatShortFileSize(context, spec.totalSize)
                 Text(stringResource(R.string.mihonai_model_info, size, spec.license))
                 when (state) {
@@ -265,12 +299,26 @@ private fun ModelItem(
     }
 }
 
-private fun LlmSpec.description() = when (this) {
-    ModelCatalog.galTransl -> R.string.mihonai_model_galtransl
-    else -> R.string.mihonai_model_hymt3
+@Composable
+private fun SwitchItem(
+    title: Int,
+    summary: String?,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    ListItem(
+        headlineContent = { Text(stringResource(title)) },
+        supportingContent = summary?.let { { Text(it) } },
+        trailingContent = { Switch(checked = checked, onCheckedChange = onChange, enabled = enabled) },
+    )
 }
 
 @Composable
 internal fun failureText(error: Throwable): String = stringResource(
-    if (error is NotEnoughMemoryException) R.string.mihonai_no_memory else R.string.mihonai_failed,
+    when (error) {
+        is NotEnoughMemoryException -> R.string.mihonai_no_memory
+        is NpuStuckException -> R.string.mihonai_npu_stuck
+        else -> R.string.mihonai_failed
+    },
 )
