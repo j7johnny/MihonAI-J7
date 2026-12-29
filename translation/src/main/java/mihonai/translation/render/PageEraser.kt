@@ -79,6 +79,12 @@ internal object PageEraser {
         ).clip(image.width, image.height)
     }
 
+    /** [box] 裡幾乎都是底色，沒有碰到對話框的框線（要在抹掉原文之後檢查）。 */
+    fun isClear(image: Pixels, box: Box, background: Int): Boolean {
+        val inside = box.clip(image.width, image.height)
+        return !inside.isEmpty && ratio(image, inside, background) > 0.995f
+    }
+
     private fun isFlat(image: Pixels, regions: List<Box>, background: Int): Boolean {
         var same = 0
         var total = 0
