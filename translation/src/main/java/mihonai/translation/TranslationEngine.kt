@@ -134,6 +134,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         } catch (e: NpuException) {
             // NPU 中途出錯：這個模型接下來都改用 CPU，這一頁重翻
             Log.w(TAG, "NPU failed, using CPU", e)
+            npu.report("${spec.name}: ${e.message}")
             npuRejected += spec.id
             unloadLlm()
             llm(spec).translate(lines, history)
@@ -155,7 +156,10 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     }
 
     private fun unloadLlm() {
-        llm?.llm?.close()
+        llm?.let {
+            it.llm.close()
+            if (it.onNpu) npu.inactive(it.name)
+        }
         llm = null
     }
 
@@ -189,9 +193,10 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             try {
                 val generator = GenieXGenerator.load(context, npu, file, LocalLlm.CONTEXT_SIZE)
                 npu.active(spec.name)
-                return LocalLlm(generator, spec.format).also { llm = LoadedLlm(spec.id, true, it) }
+                return LocalLlm(generator, spec.format).also { llm = LoadedLlm(spec.id, spec.name, true, it) }
             } catch (e: NpuException) {
                 Log.w(TAG, "Cannot use the NPU for ${spec.name}", e)
+                npu.report("${spec.name}: ${e.message}")
                 npuRejected += spec.id
             }
         }
@@ -200,7 +205,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             throw NpuStuckException()
         }
         val generator = CpuGenerator.load(file, LocalLlm.CONTEXT_SIZE)
-        return LocalLlm(generator, spec.format).also { llm = LoadedLlm(spec.id, false, it) }
+        return LocalLlm(generator, spec.format).also { llm = LoadedLlm(spec.id, spec.name, false, it) }
     }
 
     private fun save(key: String, translation: PageTranslation) {
@@ -212,7 +217,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     private fun cacheFile(key: String) = File(cacheDirectory, "$key.json")
 
-    private class LoadedLlm(val id: String, val onNpu: Boolean, val llm: LocalLlm)
+    private class LoadedLlm(val id: String, val name: String, val onNpu: Boolean, val llm: LocalLlm)
 
     private inner class LoadedReader(spec: OcrSpec, val onNpu: Boolean) : AutoCloseable {
         val id = spec.id

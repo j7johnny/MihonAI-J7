@@ -94,6 +94,7 @@ private fun TranslationSettings() {
     val ocr by settings.ocr.collectAsState()
     val useNpu by settings.useNpu.collectAsState()
     val npuState by engine.npu.state.collectAsState()
+    val npuProblem by engine.npu.problem.collectAsState()
     val pagesAhead by settings.pagesAhead.collectAsState()
     val translateDownloads by settings.translateDownloads.collectAsState()
     val onlyCharging by settings.onlyCharging.collectAsState()
@@ -138,12 +139,13 @@ private fun TranslationSettings() {
     val npuSummary = when (val state = npuState) {
         NpuState.Unsupported -> stringResource(R.string.mihonai_npu_unsupported)
         NpuState.Idle -> stringResource(R.string.mihonai_npu_summary)
-        is NpuState.Active -> stringResource(R.string.mihonai_npu_active, state.detail)
+        is NpuState.Active -> stringResource(R.string.mihonai_npu_active, state.parts.joinToString("、"))
         is NpuState.Failed -> stringResource(R.string.mihonai_npu_failed, state.reason)
     }
     SwitchItem(
         R.string.mihonai_npu,
-        npuSummary,
+        listOfNotNull(npuSummary, npuProblem?.let { stringResource(R.string.mihonai_npu_problem, it) })
+            .joinToString("\n"),
         checked = useNpu && npuState != NpuState.Unsupported,
         enabled = npuState != NpuState.Unsupported,
         onChange = settings::setUseNpu,

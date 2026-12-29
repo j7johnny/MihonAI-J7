@@ -72,4 +72,5 @@
     <string name="mihonai_downloads_cooling">Paused: the phone is hot</string>
     <string name="mihonai_not_ready">Install the text recognition and translation models first</string>
     <string name="mihonai_channel">Translating downloaded chapters</string>
+    <string name="mihonai_npu_problem">Partly on the processor: %1$s</string>
 </resources>

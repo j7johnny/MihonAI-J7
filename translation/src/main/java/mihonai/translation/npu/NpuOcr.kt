@@ -100,6 +100,7 @@ internal class NpuOcr(
             open(key) ?: compile(key, source, shape, bestOnly, agreement)
         } catch (e: NpuException) {
             Log.w(TAG, "$key: using CPU", e)
+            npu.report(e.message.orEmpty())
             null
         }
         if (model != null) compiled[key] = model else rejected += key
@@ -141,6 +142,7 @@ internal class NpuOcr(
                 Log.i(TAG, "$key: ${(System.nanoTime() - started) / 1_000_000} ms, agreement $same")
                 if (same < MIN_AGREEMENT) {
                     model.close()
+                    npu.report("$key: agreement ${(same * 100).toInt()}%")
                     return@guarded null
                 }
                 temporary.renameTo(File(directory, key))

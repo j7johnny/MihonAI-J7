@@ -7,6 +7,7 @@ import android.system.Os
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -23,7 +24,9 @@ sealed interface NpuState {
     /** 不是支援的 Snapdragon。 */
     data object Unsupported : NpuState
     data object Idle : NpuState
-    data class Active(val detail: String) : NpuState
+
+    /** 目前有哪些東西在 NPU 上執行。 */
+    data class Active(val parts: Set<String>) : NpuState
 
     /** 這次開 App 期間不再使用。 */
     data class Failed(val reason: String) : NpuState
@@ -55,6 +58,11 @@ class Npu internal constructor(supported: Boolean, private val marker: File) {
     private val _state = MutableStateFlow(if (supported) NpuState.Idle else NpuState.Unsupported)
     val state: StateFlow<NpuState> = _state.asStateFlow()
 
+    private val _problem = MutableStateFlow<String?>(null)
+
+    /** 最近一次有哪個部分不能放上 NPU、改用了 CPU，以及原因（原始訊息，顯示在設定頁方便查問題）。 */
+    val problem: StateFlow<String?> = _problem.asStateFlow()
+
     /** 沒有回應過：卡住的執行緒還在用那些模型，不能釋放。 */
     @Volatile
     var isHung = false
@@ -75,8 +83,20 @@ class Npu internal constructor(supported: Boolean, private val marker: File) {
         }
     }
 
-    internal fun active(detail: String) {
-        if (isUsable) _state.value = NpuState.Active(detail)
+    internal fun active(part: String) = _state.update {
+        when (it) {
+            NpuState.Idle -> NpuState.Active(setOf(part))
+            is NpuState.Active -> NpuState.Active(it.parts + part)
+            else -> it
+        }
+    }
+
+    internal fun inactive(part: String) = _state.update {
+        if (it is NpuState.Active) (it.parts - part).ifEmpty { null }?.let(NpuState::Active) ?: NpuState.Idle else it
+    }
+
+    internal fun report(problem: String) {
+        _problem.value = problem
     }
 
     internal fun fail(reason: String) {

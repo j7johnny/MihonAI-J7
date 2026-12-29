@@ -126,6 +126,21 @@ class NpuTest {
     }
 
     @Test
+    fun `the settings page can tell what runs where`() {
+        val npu = Npu(true, marker)
+        npu.active("OCR")
+        npu.active("GalTransl")
+        npu.state.value shouldBe NpuState.Active(setOf("OCR", "GalTransl"))
+        npu.inactive("GalTransl")
+        npu.inactive("OCR")
+        npu.state.value shouldBe NpuState.Idle
+
+        ocr(npu, FakeCompiler { FakeModel(offset = 1f) })
+            .recognition.runArgmax(FloatArray(3 * 48 * 160), intArrayOf(1, 3, 48, 160))
+        npu.problem.value shouldBe "rec-160: agreement 0%"
+    }
+
+    @Test
     fun `a stuck npu is given up on`() {
         val npu = Npu(true, marker)
         shouldThrow<NpuException> { npu.run("test", 50) { Thread.sleep(2_000) } }
