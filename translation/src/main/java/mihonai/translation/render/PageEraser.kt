@@ -5,6 +5,7 @@ import mihonai.translation.ocr.Pixels
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -18,15 +19,16 @@ internal object PageEraser {
     private const val FLAT_RATIO = 0.92f
 
     private const val DIFFUSION_STEPS = 48
+    private const val EXPAND_RATIO = 0.12f
 
     /**
      * 直接改寫 [image]。素色背景填 [background] 並回傳 true；
      * 背景是圖畫時，從文字框四周把顏色往內擴散補起來，回傳 false。
      */
     fun erase(image: Pixels, lines: List<List<Float>>, background: Int): Boolean {
-        val regions = lines.map { bounds(it).clip(image.width, image.height) }
-        val flat = isFlat(image, regions, background)
-        for ((line, region) in lines.zip(regions)) {
+        val flat = isFlat(image, lines.map { bounds(it).clip(image.width, image.height) }, background)
+        for (line in lines.map(::expand)) {
+            val region = bounds(line).clip(image.width, image.height)
             if (region.isEmpty) continue
             if (flat) fill(image, line, region, background) else inpaint(image, line, region)
         }
@@ -177,6 +179,28 @@ internal object PageEraser {
         abs(((a shr 16) and 0xFF) - ((b shr 16) and 0xFF)) <= TOLERANCE &&
             abs(((a shr 8) and 0xFF) - ((b shr 8) and 0xFF)) <= TOLERANCE &&
             abs((a and 0xFF) - (b and 0xFF)) <= TOLERANCE
+
+    /** 偵測框有時會切到筆畫的末端，抹的時候往外多抹一點，才不會留下黑點。 */
+    private fun expand(q: List<Float>): List<Float> {
+        val width = hypot(q[2] - q[0], q[3] - q[1])
+        val height = hypot(q[6] - q[0], q[7] - q[1])
+        val margin = min(width, height) * EXPAND_RATIO
+        // 沿上邊、沿左邊的單位向量
+        val ux = (q[2] - q[0]) / max(1f, width) * margin
+        val uy = (q[3] - q[1]) / max(1f, width) * margin
+        val vx = (q[6] - q[0]) / max(1f, height) * margin
+        val vy = (q[7] - q[1]) / max(1f, height) * margin
+        return listOf(
+            q[0] - ux - vx,
+            q[1] - uy - vy,
+            q[2] + ux - vx,
+            q[3] + uy - vy,
+            q[4] + ux + vx,
+            q[5] + uy + vy,
+            q[6] - ux + vx,
+            q[7] - uy + vy,
+        )
+    }
 
     private fun bounds(q: List<Float>) = Box(
         floor(minOf(q[0], q[2], q[4], q[6])).toInt(),

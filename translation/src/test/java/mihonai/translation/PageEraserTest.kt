@@ -22,8 +22,9 @@ class PageEraserTest {
     @Test
     fun `text in a plain bubble is replaced with the bubble colour`() {
         val line = Box(40, 30, 60, 90)
-        val page = image(100, 120) { x, y -> if (x in 45..54 && y in 35..84) black else white }
+        val page = image(100, 120) { x, y -> if (x in 45..54 && y in 28..84) black else white }
 
+        // 筆畫超出偵測框兩個像素，也要抹乾淨
         PageEraser.erase(page, listOf(quad(line)), white) shouldBe true
         page.argb.all { it == white } shouldBe true
     }
