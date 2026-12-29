@@ -115,15 +115,20 @@ object ReaderTranslation {
         }
     }
 
-    /** 開關或換模型之後，讓已經顯示的頁換成對應的版本。 */
+    /**
+     * 開關、換模型或清除快取之後呼叫。關閉時把顯示中的譯文換回原圖；
+     * 其他情況把它們當成還沒換過，下一次 [focus] 翻好後就會重新顯示。
+     */
     fun onSettingsChanged() {
         finished.clear()
         failed.clear()
         _status.value = Status.Idle
-        if (!engine.settings.enabled.value) {
-            pause()
-            scope.launch { synchronized(shown) { shown.filterValues { it }.keys.toList() }.forEach { reload(it) } }
+        val translated = synchronized(shown) {
+            shown.filterValues { it }.keys.toList().onEach { shown[it] = false }
         }
+        if (engine.settings.enabled.value) return
+        pause()
+        scope.launch { translated.forEach { reload(it) } }
     }
 
     private suspend fun work() {
