@@ -40,18 +40,12 @@ add_library(mihonai-llm SHARED llm_jni.cpp)
 target_compile_options(mihonai-llm PRIVATE -Wall -Wextra)
 target_link_libraries(mihonai-llm PRIVATE llama ggml log)
 
-# CPU 後端是執行時才 dlopen 的，不會自動變成相依目標，要明講才會編進 APK。
-# x86_64 只有模擬器和少數平板會用到，挑三種就夠，免得 APK 平白變大。
-if(ANDROID_ABI STREQUAL "arm64-v8a")
-    set(_cpu_pattern "^ggml-cpu-android_[a-z0-9._]+$")
-else()
-    set(_cpu_pattern "^ggml-cpu-(sse42|haswell|icelake)$")
-endif()
+# CPU 後端是執行時才 dlopen 的，這裡列出檔名給 llm_jni.cpp 挑選。
+# 不要在 build.gradle.kts 用 targets 限定建置目標：沒有被連結的後端會因此不打包進 APK。
 get_property(_cpu_variants DIRECTORY "${llama_SOURCE_DIR}/ggml/src" PROPERTY BUILDSYSTEM_TARGETS)
 set(_cpu_names "")
 foreach(_t IN LISTS _cpu_variants)
-    if(_t MATCHES "${_cpu_pattern}")
-        add_dependencies(mihonai-llm ${_t})
+    if(_t MATCHES "^ggml-cpu-" AND NOT _t MATCHES "-feats$")
         list(APPEND _cpu_names "\"lib${_t}.so\"")
     endif()
 endforeach()
