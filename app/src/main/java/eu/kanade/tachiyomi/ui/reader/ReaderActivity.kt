@@ -275,8 +275,6 @@ class ReaderActivity : BaseActivity() {
             ContentOverlay(state = state)
 
             AppBars(state = state)
-
-            ReaderTranslationOverlay(state.menuVisible, state.currentChapter?.pages, state.currentPage)
         }
 
         val onDismissRequest = viewModel::closeDialog
@@ -451,6 +449,8 @@ class ReaderActivity : BaseActivity() {
 
     @Composable
     fun AppBars(state: ReaderViewModel.State) {
+        ReaderTranslationOverlay(state.menuVisible, state.currentChapter?.pages, state.currentPage)
+
         val isHttpSource = state.source is HttpSource
 
         val cropBorderPaged by readerPreferences.cropBorders.collectAsState()
