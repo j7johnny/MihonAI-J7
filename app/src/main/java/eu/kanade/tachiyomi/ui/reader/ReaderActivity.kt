@@ -96,6 +96,7 @@ import kotlinx.coroutines.launch
 import logcat.LogPriority
 import mihon.app.di.AppGraph
 import mihon.core.metro.metroGraph
+import mihonai.app.ReaderTranslationOverlay
 import tachiyomi.core.common.Constants
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.util.system.logcat
@@ -274,6 +275,8 @@ class ReaderActivity : BaseActivity() {
             ContentOverlay(state = state)
 
             AppBars(state = state)
+
+            ReaderTranslationOverlay(state.menuVisible, state.currentChapter?.pages, state.currentPage)
         }
 
         val onDismissRequest = viewModel::closeDialog

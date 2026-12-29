@@ -35,7 +35,7 @@ android {
     namespace = "eu.kanade.tachiyomi"
 
     defaultConfig {
-        applicationId = "app.mihon"
+        applicationId = "app.mihon.ai"
 
         versionCode = 39
         versionName = "0.21.3"
@@ -219,6 +219,7 @@ dependencies {
     implementation(projects.presentationCore)
     implementation(projects.presentationWidget)
     implementation(projects.telemetry)
+    implementation(projects.translation)
 
     // Compose
     implementation(libs.androidx.activity.compose)

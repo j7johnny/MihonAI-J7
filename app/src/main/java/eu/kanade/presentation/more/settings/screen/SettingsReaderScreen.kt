@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
 import eu.kanade.tachiyomi.util.system.hasDisplayCutout
 import mihon.app.di.appGraph
+import mihonai.app.TranslationSettingsActivity
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.pluralStringResource
 import tachiyomi.presentation.core.i18n.stringResource
@@ -30,6 +31,10 @@ object SettingsReaderScreen : SearchableSettings {
         val readerPref = remember { context.appGraph.readerPreferences }
 
         return listOf(
+            Preference.PreferenceItem.TextPreference(
+                title = context.getString(mihonai.translation.R.string.mihonai_title),
+                onClick = { context.startActivity(TranslationSettingsActivity.newIntent(context)) },
+            ),
             Preference.PreferenceItem.ListPreference(
                 preference = readerPref.defaultReadingMode,
                 entries = ReadingMode.entries.drop(1)

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mihonai_title">AI translation</string>
+    <string name="mihonai_toggle">Toggle AI translation, long press for settings</string>
+    <string name="mihonai_on">Translation: on</string>
+    <string name="mihonai_off">Translation: off</string>
+    <string name="mihonai_translating">Translating page %1$d…</string>
+    <string name="mihonai_failed">Translation failed</string>
+    <string name="mihonai_no_memory">Not enough memory, choose a smaller model</string>
+    <string name="mihonai_enable">Translate manga pages</string>
+    <string name="mihonai_enable_summary">Replaces the text in page images with Traditional Chinese while reading. Can also be toggled from the button at the top right of the reader.</string>
+    <string name="mihonai_unsupported">This device\'s processor does not support on-device translation (64-bit required). Everything else works as usual.</string>
+    <string name="mihonai_header_ocr">Text recognition</string>
+    <string name="mihonai_header_llm">Translation model</string>
+    <string name="mihonai_header_reading">Reading</string>
+    <string name="mihonai_model_ocr">Finds and reads the text on manga pages. Required.</string>
+    <string name="mihonai_model_galtransl">Made for manga and visual novels. Japanese to Chinese only, most natural dialogue. 8 GB of RAM or more recommended.</string>
+    <string name="mihonai_model_hymt3">Smaller and faster, also handles languages other than Japanese; more literal.</string>
+    <string name="mihonai_model_info">%1$s · %2$s</string>
+    <string name="mihonai_download">Download</string>
+    <string name="mihonai_delete">Delete</string>
+    <string name="mihonai_cancel">Cancel</string>
+    <string name="mihonai_delete_confirm">Delete %1$s?</string>
+    <string name="mihonai_verifying">Checking files…</string>
+    <string name="mihonai_no_space">Not enough storage space</string>
+    <string name="mihonai_download_failed">Download failed: %1$s</string>
+    <string name="mihonai_import">Import model from file</string>
+    <string name="mihonai_import_summary">If you would rather not let the app download, copy the model files to the device and import them here.</string>
+    <string name="mihonai_importing">Importing and checking files…</string>
+    <string name="mihonai_imported">Import complete</string>
+    <string name="mihonai_import_unknown">Some files are not one of the models listed here</string>
+    <string name="mihonai_import_failed">Import failed</string>
+    <string name="mihonai_ahead">Translate %1$d pages ahead</string>
+    <string name="mihonai_clear_cache">Clear translation cache</string>
+    <string name="mihonai_clear_cache_summary">Deletes finished translations. Pages are translated again when next read.</string>
+    <string name="mihonai_cache_cleared">Cleared</string>
+    <string name="mihonai_privacy">Text recognition and translation run on this device. Images and text are never sent to a server. The app only connects to Hugging Face to fetch model files when you tap Download.</string>
+</resources>

@@ -1,0 +1,18 @@
+package mihonai.translation
+
+import kotlinx.serialization.Serializable
+import mihonai.translation.layout.Box
+
+/** 一頁的翻譯結果。只存文字和位置，不存圖片；顯示時再畫到原圖上。 */
+@Serializable
+data class PageTranslation(val width: Int, val height: Int, val blocks: List<TranslatedBlock>)
+
+/** 一塊（通常是一個對話框）。[lines] 是原文每一行（直排是每一欄）的外框四角：x0, y0, x1, y1…。 */
+@Serializable
+data class TranslatedBlock(
+    val source: String,
+    val target: String,
+    val box: Box,
+    val vertical: Boolean,
+    val lines: List<List<Float>>,
+)
