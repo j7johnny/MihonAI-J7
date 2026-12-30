@@ -118,8 +118,11 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         // 預設的選擇不寫出來：之前翻好的快取才能繼續用
         val reader = if (ocr == ModelCatalog.mangaOcr) "" else "-${ocr.id}"
         val part = if (settings.skipArtwork.value) "-plain" else ""
-        return "${settings.model.value.id}$reader$part-v$CACHE_VERSION"
+        val again = if (rereadsVertical) "-reread" else ""
+        return "${settings.model.value.id}$reader$again$part-v$CACHE_VERSION"
     }
+
+    private val rereadsVertical get() = settings.rereadVertical.value && settings.ocr.value == ModelCatalog.mlKitOcr
 
     /** [key] 還符合現在的設定。做到一半改了設定的話，結果是新舊混合的，不能存。 */
     private fun isCurrent(key: String) = key.endsWith("-$setup")
@@ -385,7 +388,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             unloadReader()
             LoadedReader(spec, onNpu).also { reader = it }
         }
-        return PageReader(loaded.reader, ::findBubbles)
+        return PageReader(loaded.reader, rereadsVertical, ::findBubbles)
     }
 
     private fun findBubbles(image: Pixels): Bubbles? {
