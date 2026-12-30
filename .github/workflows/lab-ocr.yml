@@ -24,13 +24,6 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -yqq poppler-utils
           bash lab/pages.sh
-      - run: |
-          pip install -q numpy pillow
-          python lab/prep.py pages crops
-      - uses: actions/cache/save@v5
-        with:
-          path: crops
-          key: lab-crops-${{ github.run_id }}
 
   build:
     runs-on: ubuntu-latest
@@ -65,12 +58,12 @@ jobs:
           path: apk
       - uses: actions/cache/restore@v5
         with:
-          path: crops
-          key: lab-crops-${{ github.run_id }}
+          path: pages
+          key: lab-pages-v1
           fail-on-cache-miss: true
       - run: |
-          ls crops/*.png | sort | awk "NR % 6 != ${{ matrix.part }}" | xargs rm
-          ls crops | wc -l
+          ls pages/* | sort | awk "NR % 6 != ${{ matrix.part }}" | xargs rm
+          ls pages
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
@@ -83,7 +76,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash lab/run.sh
       # 讀出的文字只給自己看
-      - run: openssl cms -encrypt -binary -aes256 -outform DER -in results/mlkit.json -out part${{ matrix.part }}.cms lab/cert.pem
+      - run: tar czf results.tgz results && openssl cms -encrypt -binary -aes256 -outform DER -in results.tgz -out part${{ matrix.part }}.cms lab/cert.pem
       - uses: actions/upload-artifact@v7
         with:
           name: part${{ matrix.part }}
