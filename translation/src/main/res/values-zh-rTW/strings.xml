@@ -73,7 +73,10 @@
     <string name="mihonai_not_ready">請先安裝文字辨識和翻譯模型</string>
     <string name="mihonai_channel">翻譯已下載的章節</string>
     <string name="mihonai_npu_problem">有一部分改用處理器：%1$s</string>
-    <string name="mihonai_model_ocr_mlkit">包在 App 裡，不用下載。橫排的字又快又準；直排對話框常把相鄰的欄讀在一起，漫畫建議用 PP-OCRv6 Manga。</string>
+    <string name="mihonai_model_ocr_mlkit">包在 App 裡，不用下載。橫排很準；直排比較容易認錯字，也幾乎讀不到狀聲詞，漫畫建議用 PP-OCRv6 Manga。</string>
+    <string name="mihonai_reread">直排的字再讀一次</string>
+    <string name="mihonai_reread_summary">把直排的字排成橫的，用 ML Kit 再讀一次，認錯的字會少很多，但讀字的時間大約加倍。</string>
+    <string name="mihonai_reread_needs_bubbles">要先打開下面的「用 AI 找出對話框」才能使用。</string>
     <string name="mihonai_built_in">內建・%1$s</string>
     <string name="mihonai_expand">展開其他選項</string>
     <string name="mihonai_collapse">收合</string>

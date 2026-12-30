@@ -73,7 +73,10 @@
     <string name="mihonai_not_ready">Install the text recognition and translation models first</string>
     <string name="mihonai_channel">Translating downloaded chapters</string>
     <string name="mihonai_npu_problem">Partly on the processor: %1$s</string>
-    <string name="mihonai_model_ocr_mlkit">Included in the app, nothing to download. Fast and accurate for horizontal text; often mixes up neighbouring columns in vertical bubbles, so PP-OCRv6 Manga is better for manga.</string>
+    <string name="mihonai_model_ocr_mlkit">Included in the app, nothing to download. Accurate for horizontal text; misreads more characters in vertical text and misses nearly all sound effects, so PP-OCRv6 Manga is better for manga.</string>
+    <string name="mihonai_reread">Read vertical text twice</string>
+    <string name="mihonai_reread_summary">Lays vertical text out in rows and reads it with ML Kit again. Far fewer wrong characters, but reading takes about twice as long.</string>
+    <string name="mihonai_reread_needs_bubbles">Turn on “Find speech bubbles with AI” below to use this.</string>
     <string name="mihonai_built_in">Built in · %1$s</string>
     <string name="mihonai_expand">Show other options</string>
     <string name="mihonai_collapse">Collapse</string>

@@ -22,6 +22,11 @@ class TranslationSettings(context: Context) {
     private val _ocr = MutableStateFlow(ModelCatalog.ocr(preferences.getString(KEY_OCR, null).orEmpty()))
     val ocr: StateFlow<OcrSpec> = _ocr.asStateFlow()
 
+    private val _rereadVertical = MutableStateFlow(preferences.getBoolean(KEY_REREAD, true))
+
+    /** 用 ML Kit 時，直排的字排成橫的再讀一次：慢一倍，但準很多。 */
+    val rereadVertical: StateFlow<Boolean> = _rereadVertical.asStateFlow()
+
     private val _useNpu = MutableStateFlow(preferences.getBoolean(KEY_NPU, true))
 
     /** 可以的話用 NPU；不能用的手機會自動用 CPU。 */
@@ -77,6 +82,11 @@ class TranslationSettings(context: Context) {
         preferences.edit().putString(KEY_OCR, value.id).apply()
     }
 
+    fun setRereadVertical(value: Boolean) {
+        _rereadVertical.value = value
+        preferences.edit().putBoolean(KEY_REREAD, value).apply()
+    }
+
     fun setUseNpu(value: Boolean) {
         _useNpu.value = value
         preferences.edit().putBoolean(KEY_NPU, value).apply()
@@ -121,6 +131,7 @@ class TranslationSettings(context: Context) {
         const val KEY_ENABLED = "enabled"
         const val KEY_MODEL = "model"
         const val KEY_OCR = "ocr"
+        const val KEY_REREAD = "reread_vertical"
         const val KEY_NPU = "npu"
         const val KEY_BUBBLES = "detect_bubbles"
         const val KEY_SKIP_ARTWORK = "skip_artwork"

@@ -10,7 +10,7 @@ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 
 /**
  * Google ML Kit 的日文辨識。模型包在 App 裡，在手機上執行；它回傳使用統計的部分已經拿掉（見 AndroidManifest.xml）。
- * 橫排很準，直排常把相鄰的欄讀在一起。
+ * 橫排很準，直排常認錯字（見 [VerticalRereader]），幾乎讀不到狀聲詞。
  */
 internal class MlKitReader(context: Context) : LineReader, AutoCloseable {
 
