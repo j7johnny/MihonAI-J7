@@ -1,0 +1,65 @@
+# 比較 PP-OCRv6 Manga 和 ML Kit 的辨識結果。只在這個測試分支上執行。
+name: Lab OCR compare
+
+on:
+  push:
+    branches: ['lab/ocr-compare']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          java-version-file: .github/.java-version
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Get the pages
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -yqq poppler-utils
+          bash lab/pages.sh
+      - name: Get the models
+        run: |
+          mkdir -p models
+          base=https://huggingface.co/Kellenok/PP-OCRv6_manga/resolve/d65838996a00ef6b1c73ca3a700d7a8c5fbbef8a
+          curl -sSfL -o models/manga_det.onnx "$base/det/manga_det.onnx"
+          curl -sSfL -o models/manga_rec.onnx "$base/rec/manga_rec.onnx"
+          curl -sSfL -o models/ppocrv6_dict.txt "$base/ppocrv6_dict.txt"
+          sha256sum -c <<'S'
+          97c434ae8deaad83513fb132b605d5085a3af8ffac2cb15e2aa096815c206172  models/manga_det.onnx
+          5288bd221a9a047c6b7d1ff56bb98de8c875fb613df98ebe8754946448bda540  models/manga_rec.onnx
+          4f0f8971ecb95e3a4d278985d6eaac154413e81fda0b4c941db17389580e9e9b  models/ppocrv6_dict.txt
+          S
+      - name: Build
+        run: ./gradlew :translation:assembleDebugAndroidTest
+      - name: Read the pages with both engines
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          ram-size: 6144M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash lab/run.sh
+      # 圖片和讀出的文字只給自己看：用公鑰加密，不在公開的 repo 上散布漫畫
+      - name: Pack
+        if: always()
+        run: |
+          tar czf result.tgz $(ls -d pages results instrument.txt logcat.txt 2>/dev/null)
+          openssl cms -encrypt -binary -aes256 -stream -outform DER -in result.tgz -out result.cms lab/cert.pem
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: result
+          path: result.cms
+          retention-days: 3

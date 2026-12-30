@@ -43,10 +43,11 @@ android {
 
     defaultConfig {
         consumerProguardFiles("consumer-rules.pro")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             // 4B 模型需要 64 位元位址空間；32 位元裝置仍可正常使用 Mihon，只是沒有翻譯功能
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("x86_64")
         }
 
         externalNativeBuild {
@@ -95,6 +96,8 @@ dependencies {
     implementation(libs.bundles.kotlinx.coroutines)
     implementation(libs.kotlinx.serialization.json)
 
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
     testImplementation(libs.bundles.test)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
