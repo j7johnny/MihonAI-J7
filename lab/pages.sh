@@ -13,7 +13,6 @@ total=$(pdfinfo "$pdf" | awk '/^Pages/{print $2}')
 for ((n = 10; n <= total - 5; n += 5)); do
   id=$(printf '%03d' "$n")
   pdftoppm -f "$n" -l "$n" -singlefile -scale-to 1600 -jpeg -jpegopt quality=90 "$pdf" "pages/bj$id-web"
-  pdftoppm -f "$n" -l "$n" -singlefile -scale-to 2400 -jpeg -jpegopt quality=92 "$pdf" "pages/bj$id-large"
 done
 curl -sSfL https://www.peppercarrot.com/0_sources/episodes-v1.json -o work/episodes.json
 for episode in 03 05 06 08 09 11 13 15 17 19 21 23; do
