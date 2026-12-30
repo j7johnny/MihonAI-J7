@@ -6,11 +6,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
+import android.util.LruCache
 import androidx.core.content.getSystemService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -39,6 +38,7 @@ import mihonai.translation.ocr.PaddleOcr
 import mihonai.translation.ocr.PaddleReader
 import mihonai.translation.ocr.PageReader
 import mihonai.translation.ocr.Pixels
+import mihonai.translation.ocr.TextBlock
 import mihonai.translation.render.PageRenderer
 import mihonai.translation.text.OpenCC
 import mihonai.translation.text.TaiwanTerms
@@ -50,6 +50,7 @@ import mihonai.translation.vision.PatchFile
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /** 這支手機的記憶體不夠載入選擇的模型。 */
 class NotEnoughMemoryException : IllegalStateException("Not enough memory")
@@ -69,14 +70,33 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     private val converter = OpenCC(context.assets)
     private val renderer = PageRenderer()
-    private val mutex = Mutex()
+
+    /*
+     * 翻譯在 NPU 上時處理器是空的：一頁在翻譯，同時可以先讀下一頁的字、補上一頁的背景，所以各用各的鎖。
+     * 需要兩把以上時照這個順序拿：repairing → translating → cpu。
+     */
+
+    /** 拿著才能用 [llm]。 */
+    private val translating = Mutex()
+
+    /** 會用滿處理器的工作一次只做一件，互搶只會更慢。拿著才能用 [reader]、[bubbles]、[inpainter]。 */
+    private val cpu = Mutex()
+
+    /** 同一頁的背景不要補兩次。 */
+    private val repairing = Mutex()
+
     private var reader: LoadedReader? = null
     private var llm: LoadedLlm? = null
     private var bubbles: BubbleDetector? = null
     private var inpainter: MiGan? = null
 
+    /** 讀好字、還沒翻的頁。讀者翻走又翻回來時也不用重讀。 */
+    private val readings = LruCache<String, Reading>(READINGS)
+
+    private class Reading(val width: Int, val height: Int, val blocks: List<TextBlock>)
+
     /** 這次開 App 在 NPU 上失敗過的模型，直接用 CPU。 */
-    private val npuRejected = HashSet<String>()
+    private val npuRejected: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private val cacheDirectory get() = File(context.filesDir, "ai-translation").apply { mkdirs() }
 
@@ -111,56 +131,104 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     private fun terms(manga: Long?, sources: List<String>): List<Term> =
         manga?.let { glossaries.get(it).value.matching(sources) }.orEmpty()
 
+    /** 翻譯時處理器有空，可以先讀後面幾頁（見 [read]）。 */
+    val canReadAhead: Boolean get() = wantsNpu(settings.model.value)
+
     /**
-     * 翻譯一頁並存進快取。同一時間只翻一頁。
+     * 先把一頁的字讀好，之後 [translate] 就不用等。
+     * [decode] 需要圖片時才會呼叫；回傳 null 代表這張圖不能翻（例如動畫），這裡也回傳 false。
+     */
+    suspend fun read(key: String, decode: () -> Bitmap?): Boolean = reading(key, decode) != null
+
+    private suspend fun reading(key: String, decode: () -> Bitmap?): Reading? {
+        // 選項改了，讀出來的分段會不同
+        val id = "$key-${settings.detectBubbles.value}"
+        readings[id]?.let { return it }
+        return cpu.withLock {
+            readings[id]?.let { return@withLock it }
+            withContext(Dispatchers.Default) {
+                val pixels = decode()?.toPixels() ?: return@withContext null
+                val started = SystemClock.elapsedRealtime()
+                val blocks = pageReader().read(pixels)
+                Log.i(TAG, "${blocks.size} blocks: OCR ${SystemClock.elapsedRealtime() - started} ms")
+                Reading(pixels.width, pixels.height, blocks).also { readings.put(id, it) }
+            }
+        }
+    }
+
+    /**
+     * 載入翻譯模型要好幾秒：第一頁還在讀字時就先開始。
+     * 只對翻過的漫畫這樣做，本來就是中文的不需要翻譯模型，不要白白佔用記憶體。
+     */
+    suspend fun warmUp(manga: Long?) {
+        if (manga == null || !glossaries.get(manga).value.translated) return
+        translating.withLock {
+            withContext(Dispatchers.Default) {
+                try {
+                    llm(settings.model.value)
+                } catch (e: IOException) {
+                    Log.w(TAG, "Cannot load the model yet", e)
+                } catch (e: IllegalStateException) {
+                    // 記憶體不足之類的問題，真的要翻譯時會再遇到一次，由那邊告訴使用者
+                    Log.w(TAG, "Cannot load the model yet", e)
+                }
+            }
+        }
+    }
+
+    /**
+     * 翻譯一頁並存進快取。同一時間只翻一頁。[decode] 和 [read] 的相同。
      * [manga]：用哪一部的人名對照表。[previous]：前一頁的結果，讓人名和語氣接得上。
+     * 背景還沒補，之後再呼叫 [repair]。
      */
     suspend fun translate(
         key: String,
-        bitmap: Bitmap,
         manga: Long? = null,
         previous: PageTranslation? = null,
-    ): PageTranslation = mutex.withLock {
-        cached(key, manga)?.let { return@withLock it }
-        withContext(Dispatchers.Default) {
-            val spec = settings.model.value
-            val started = SystemClock.elapsedRealtime()
-            val pixels = bitmap.toPixels()
-            val blocks = pageReader().read(pixels)
-            val read = SystemClock.elapsedRealtime()
-            val hasKana = blocks.any { block -> block.text.any(::isKana) }
-            val wanted = if (spec.format.japaneseOnly && !hasKana) {
-                emptyList()
-            } else {
-                blocks.filter { isWorthTranslating(it.text) }
-            }
-            val terms = terms(manga, wanted.map { it.text })
-            val targets = translate(spec, wanted.map { it.text }, previous, terms)
-            Log.i(
-                TAG,
-                "${wanted.size} blocks: OCR ${read - started} ms, LLM ${SystemClock.elapsedRealtime() - read} ms",
-            )
-            // 模型照抄的（英文招牌、記號）不用重畫，保留原圖比較好看
-            val changed = wanted.zip(targets).filter { (block, target) -> normalized(target) != normalized(block.text) }
-            val translated = changed.map { (block, target) ->
-                TranslatedBlock(
-                    source = block.text,
-                    target = toTaiwan(target, terms),
-                    raw = target,
-                    box = block.box,
-                    vertical = block.vertical,
-                    lines = block.lines.map { line ->
-                        List(8) { if (it % 2 == 0) line.box.xs[it / 2] else line.box.ys[it / 2] }
-                    },
-                    bubble = block.bubble,
-                )
-            }
-            // 先存好：補背景時被打斷，也不用重翻
-            val page = PageTranslation(bitmap.width, bitmap.height, translated, terms).also { save(key, it) }
-            if (manga != null) glossaries.observe(manga, wanted.map { it.text })
-            repair(key, pixels, page)
-            page
+        decode: () -> Bitmap?,
+    ): PageTranslation? {
+        cached(key, manga)?.let { return it }
+        val reading = reading(key, decode) ?: return null
+        return translating.withLock {
+            cached(key, manga)?.let { return@withLock it }
+            withContext(Dispatchers.Default) { translate(key, reading, manga, previous) }
         }
+    }
+
+    private suspend fun translate(
+        key: String,
+        reading: Reading,
+        manga: Long?,
+        previous: PageTranslation?,
+    ): PageTranslation {
+        val spec = settings.model.value
+        val started = SystemClock.elapsedRealtime()
+        val hasKana = reading.blocks.any { block -> block.text.any(::isKana) }
+        val wanted = if (spec.format.japaneseOnly && !hasKana) {
+            emptyList()
+        } else {
+            reading.blocks.filter { isWorthTranslating(it.text) }
+        }
+        val terms = terms(manga, wanted.map { it.text })
+        val targets = translate(spec, wanted.map { it.text }, previous, terms)
+        Log.i(TAG, "${wanted.size} blocks: LLM ${SystemClock.elapsedRealtime() - started} ms")
+        // 模型照抄的（英文招牌、記號）不用重畫，保留原圖比較好看
+        val changed = wanted.zip(targets).filter { (block, target) -> normalized(target) != normalized(block.text) }
+        val translated = changed.map { (block, target) ->
+            TranslatedBlock(
+                source = block.text,
+                target = toTaiwan(target, terms),
+                raw = target,
+                box = block.box,
+                vertical = block.vertical,
+                lines = block.lines.map { line ->
+                    List(8) { if (it % 2 == 0) line.box.xs[it / 2] else line.box.ys[it / 2] }
+                },
+                bubble = block.bubble,
+            )
+        }
+        if (manga != null && translated.isNotEmpty()) glossaries.observe(manga, wanted.map { it.text })
+        return PageTranslation(reading.width, reading.height, translated, terms).also { save(key, it) }
     }
 
     /** 簡轉繁會把人名裡的字也換掉（里奈 → 裡奈），換回對照表寫的。 */
@@ -180,15 +248,26 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         if (lines.isEmpty()) return emptyList()
         val history = previous?.blocks.orEmpty().map { TranslatedLine(it.source, it.raw) }
         return try {
-            llm(spec).translate(lines, history, terms)
+            generate(spec, lines, history, terms)
         } catch (e: NpuException) {
             // NPU 中途出錯：這個模型接下來都改用 CPU，這一頁重翻
             Log.w(TAG, "NPU failed, using CPU", e)
             npu.report("${spec.name}: ${e.message}")
             npuRejected += spec.id
             unloadLlm()
-            llm(spec).translate(lines, history, terms)
+            generate(spec, lines, history, terms)
         }
+    }
+
+    private suspend fun generate(
+        spec: LlmSpec,
+        lines: List<String>,
+        history: List<TranslatedLine>,
+        terms: List<Term>,
+    ): List<String> {
+        val model = llm(spec)
+        if (llm?.onNpu == true) return model.translate(lines, history, terms)
+        return cpu.withLock { model.translate(lines, history, terms) }
     }
 
     /** 背景還沒補好時先用簡單的補法，不讓讀者等。 */
@@ -208,30 +287,27 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     fun needsRepair(key: String, page: PageTranslation): Boolean =
         settings.repairBackground.value && page.blocks.isNotEmpty() && !patchFile(key).exists()
 
-    /** 補好 [page] 的背景並存起來。回傳有沒有補了什麼。 */
-    suspend fun repair(key: String, bitmap: Bitmap, page: PageTranslation): Boolean = mutex.withLock {
-        withContext(Dispatchers.Default) { repair(key, bitmap.toPixels(), page) }
-    }
-
-    private suspend fun repair(key: String, pixels: Pixels, page: PageTranslation): Boolean {
-        if (!needsRepair(key, page)) return false
-        val context = currentCoroutineContext()
-        val started = SystemClock.elapsedRealtime()
-        return try {
-            val patches = renderer.repair(pixels, page) { image, hole ->
-                // 一塊要一兩秒：讀者翻走了就不要再補下一塊
-                context.ensureActive()
-                inpainter().fill(image, hole)
+    /** 補好 [page] 的背景並存起來。回傳有沒有補了什麼。[decode] 和 [read] 的相同。 */
+    suspend fun repair(key: String, page: PageTranslation, decode: () -> Bitmap?): Boolean = repairing.withLock {
+        if (!needsRepair(key, page)) return@withLock false
+        withContext(Dispatchers.Default) {
+            val started = SystemClock.elapsedRealtime()
+            try {
+                val pixels = decode()?.toPixels() ?: return@withContext false
+                // 一塊要一兩秒：讀者翻走了就停在這裡，有更急的工作（讀字）也能插進來
+                val patches = renderer.holes(pixels, page).map { hole ->
+                    cpu.withLock { Patch(hole.left, hole.top, inpainter().fill(hole.image, hole.mask)) }
+                }
+                PatchFile.write(patchFile(key), patches)
+                Log.i(TAG, "${patches.size} patches: ${SystemClock.elapsedRealtime() - started} ms")
+                patches.isNotEmpty()
+            } catch (e: OrtException) {
+                Log.w(TAG, "Cannot repair the background", e)
+                false
+            } catch (e: IOException) {
+                Log.w(TAG, "Cannot save the background", e)
+                false
             }
-            PatchFile.write(patchFile(key), patches)
-            Log.i(TAG, "${patches.size} patches: ${SystemClock.elapsedRealtime() - started} ms")
-            patches.isNotEmpty()
-        } catch (e: OrtException) {
-            Log.w(TAG, "Cannot repair the background", e)
-            false
-        } catch (e: IOException) {
-            Log.w(TAG, "Cannot save the background", e)
-            false
         }
     }
 
@@ -241,17 +317,20 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     fun clearCache() {
         cacheDirectory.listFiles()?.forEach { it.delete() }
+        readings.evictAll()
     }
 
     /** 放掉模型佔用的記憶體；下次翻譯時會再載入。 */
-    suspend fun unload() = mutex.withLock {
-        unloadLlm()
-        // 文字辨識在 NPU 上時留著：佔的記憶體不多，而關閉 NPU 上的模型曾經讓 NPU 那一端中斷
-        if (reader?.onNpu != true) unloadReader()
-        bubbles?.close()
-        bubbles = null
-        inpainter?.close()
-        inpainter = null
+    suspend fun unload() {
+        translating.withLock { unloadLlm() }
+        cpu.withLock {
+            // 文字辨識在 NPU 上時留著：佔的記憶體不多，而關閉 NPU 上的模型曾經讓 NPU 那一端中斷
+            if (reader?.onNpu != true) unloadReader()
+            bubbles?.close()
+            bubbles = null
+            inpainter?.close()
+            inpainter = null
+        }
     }
 
     private fun unloadLlm() {
@@ -372,6 +451,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         private const val TAG = "MihonAI"
         private val THREADS = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
         private const val SPARE_MEMORY = 700_000_000L
+        private const val READINGS = 16
 
         /** 辨識、分段或提示的做法改變、舊結果不該再用時加一。 */
         private const val CACHE_VERSION = 1

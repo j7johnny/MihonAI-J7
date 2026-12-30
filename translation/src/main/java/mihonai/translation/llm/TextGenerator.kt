@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import kotlin.math.min
 
 /** 載入好的語言模型：給提示，產生文字。一次只能跑一個請求。 */
 internal interface TextGenerator : AutoCloseable {
@@ -51,11 +52,27 @@ internal class CpuGenerator private constructor(private val handle: Long) : Text
         /** 很花時間（要從儲存空間讀好幾 GB），不要在主執行緒呼叫。 */
         fun load(file: File, contextSize: Int): CpuGenerator {
             check(LlamaNative.isAvailable) { "Unsupported CPU" }
-            // 留兩個核心給畫面和系統
-            val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6)
-            val handle = LlamaNative.nativeLoad(file.path, contextSize, threads)
+            val handle = LlamaNative.nativeLoad(file.path, contextSize, threads(coreSpeeds()))
             if (handle == 0L) throw IOException("Cannot load ${file.name}")
             return CpuGenerator(handle)
+        }
+
+        /** 每個核心的最高時脈；讀不到的是 null。 */
+        private fun coreSpeeds(): List<Long?> = List(Runtime.getRuntime().availableProcessors()) { core ->
+            try {
+                File("/sys/devices/system/cpu/cpu$core/cpufreq/cpuinfo_max_freq").readText().trim().toLongOrNull()
+            } catch (_: IOException) {
+                null
+            }
+        }
+
+        /**
+         * 用幾條執行緒。每一步都要等最慢的那條做完，所以慢很多的省電核心不要用；另外留兩個核心給畫面和系統。
+         */
+        internal fun threads(coreSpeeds: List<Long?>): Int {
+            val known = coreSpeeds.filterNotNull()
+            val fast = if (known.size < coreSpeeds.size) coreSpeeds.size else known.count { it >= known.max() * 0.68 }
+            return min(fast, coreSpeeds.size - 2).coerceIn(2, 6)
         }
     }
 }

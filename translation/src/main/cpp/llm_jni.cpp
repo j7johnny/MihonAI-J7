@@ -1,16 +1,23 @@
 // llama.cpp ↔ Kotlin。一個 handle 是一個載入好的模型，一次只跑一個請求。
 
 #include <android/log.h>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <sys/prctl.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
+#include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "cpu_backends.h"
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include "llama.h"
 
 #define TAG "MihonAI-LLM"
@@ -21,7 +28,110 @@ namespace {
 
 constexpr int kBatch = 512;
 
+// ggml 預設每產生一個字就重新建立一次執行緒；改用固定的一組。CPU 後端是執行時才載入的，函式要向它問。
+class ThreadPool {
+public:
+    explicit ThreadPool(int threads) {
+        ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+        if (!reg) return;
+        auto create = (decltype(ggml_threadpool_new) *) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new");
+        free_ = (decltype(free_)) ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free");
+        if (!create || !free_) return;
+        // 新的執行緒會沿用建立者的名字：暫時改名，才認得出是哪幾條
+        char name[16] = {0};
+        prctl(PR_GET_NAME, name);
+        prctl(PR_SET_NAME, kName);
+        ggml_threadpool_params params = ggml_threadpool_params_default(threads);
+        pool_ = create(&params);
+        prctl(PR_SET_NAME, name);
+        if (pool_) find_threads();
+    }
+
+    ~ThreadPool() {
+        if (pool_) free_(pool_);
+    }
+
+    ThreadPool(const ThreadPool &) = delete;
+    ThreadPool & operator=(const ThreadPool &) = delete;
+
+    ggml_threadpool_t get() const { return pool_; }
+    const std::vector<int32_t> & threads() const { return tids_; }
+
+private:
+    static constexpr const char * kName = "mihonai-llm";
+
+    void find_threads() {
+        DIR * dir = opendir("/proc/self/task");
+        if (!dir) return;
+        while (dirent * entry = readdir(dir)) {
+            const int tid = atoi(entry->d_name);
+            std::string name;
+            std::getline(std::ifstream("/proc/self/task/" + std::string(entry->d_name) + "/comm"), name);
+            if (tid > 0 && name == kName) tids_.push_back(tid);
+        }
+        closedir(dir);
+    }
+
+    ggml_threadpool_t pool_ = nullptr;
+    decltype(ggml_threadpool_free) * free_ = nullptr;
+    std::vector<int32_t> tids_;
+};
+
+// Android 的效能提示（ADPF，Android 13 起）：告訴系統這幾條執行緒正在趕工，處理器才不會太早降頻。
+// jp-translator 在 Snapdragon 8 Elite 上量過，平均快 18%。系統不支援時什麼都不做。
+class Hurry {
+public:
+    explicit Hurry(const std::vector<int32_t> & pool) {
+        if (pool.empty() || !api().ok()) return;
+        std::vector<int32_t> tids = pool;
+        tids.push_back((int32_t) gettid());
+        void * manager = api().manager();
+        if (manager) session_ = api().create(manager, tids.data(), tids.size(), kTargetNs);
+    }
+
+    ~Hurry() {
+        if (session_) api().close(session_);
+    }
+
+    Hurry(const Hurry &) = delete;
+    Hurry & operator=(const Hurry &) = delete;
+
+    // 每算完一步呼叫一次。一直回報比目標慢一點，系統就會維持在高速
+    void still_working() const {
+        if (session_) api().report(session_, kTargetNs * 5 / 4);
+    }
+
+private:
+    static constexpr int64_t kTargetNs = 16'000'000;
+
+    struct Api {
+        void * (*manager)() = nullptr;
+        void * (*create)(void *, const int32_t *, size_t, int64_t) = nullptr;
+        int (*report)(void *, int64_t) = nullptr;
+        void (*close)(void *) = nullptr;
+        bool ok() const { return manager && create && report && close; }
+    };
+
+    static const Api & api() {
+        static const Api api = [] {
+            Api a;
+            void * lib = dlopen("libandroid.so", RTLD_NOW);
+            if (!lib) return a;
+            a.manager = (decltype(a.manager)) dlsym(lib, "APerformanceHint_getManager");
+            a.create = (decltype(a.create)) dlsym(lib, "APerformanceHint_createSession");
+            a.report = (decltype(a.report)) dlsym(lib, "APerformanceHint_reportActualWorkDuration");
+            a.close = (decltype(a.close)) dlsym(lib, "APerformanceHint_closeSession");
+            return a;
+        }();
+        return api;
+    }
+
+    void * session_ = nullptr;
+};
+
 struct Session {
+    std::unique_ptr<ThreadPool> pool;
     llama_model * model = nullptr;
     llama_context * ctx = nullptr;
     llama_batch_ext * batch = nullptr;
@@ -116,7 +226,11 @@ Java_mihonai_translation_llm_LlamaNative_nativeLoad(JNIEnv * env, jobject, jstri
     cparams.abort_callback = abort_requested;
     cparams.abort_callback_data = s;
     s->ctx = llama_init_from_model(s->model, cparams);
-    if (s->ctx) s->batch = llama_batch_ext_init(s->ctx);
+    if (s->ctx) {
+        s->pool = std::make_unique<ThreadPool>(n_threads);
+        if (s->pool->get()) llama_attach_threadpool(s->ctx, s->pool->get(), nullptr);
+        s->batch = llama_batch_ext_init(s->ctx);
+    }
     if (!s->batch) {
         delete s;
         return 0;
@@ -176,11 +290,13 @@ Java_mihonai_translation_llm_LlamaNative_nativeGenerate(JNIEnv * env, jobject, j
         return nullptr;
     };
 
+    const Hurry hurry(s->pool->threads());
     for (size_t at = keep; at < tokens.size();) {
         const size_t count = std::min<size_t>(kBatch, tokens.size() - at);
         if (s->cancel.load() || decode(s, tokens.data() + at, count, at, at + count == tokens.size()) != 0) return fail();
         s->cached.insert(s->cached.end(), tokens.begin() + (long) at, tokens.begin() + (long) (at + count));
         at += count;
+        hurry.still_working();
     }
 
     llama_sampler * sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
@@ -203,6 +319,7 @@ Java_mihonai_translation_llm_LlamaNative_nativeGenerate(JNIEnv * env, jobject, j
             break;
         }
         s->cached.push_back(token);
+        hurry.still_working();
     }
     llama_sampler_free(sampler);
     if (!ok) return fail();

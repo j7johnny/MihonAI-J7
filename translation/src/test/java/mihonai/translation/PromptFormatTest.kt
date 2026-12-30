@@ -6,6 +6,7 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldEndWith
 import io.kotest.matchers.string.shouldNotContain
 import kotlinx.coroutines.runBlocking
+import mihonai.translation.llm.CpuGenerator
 import mihonai.translation.llm.LocalLlm
 import mihonai.translation.llm.PromptFormat
 import mihonai.translation.llm.Term
@@ -93,5 +94,17 @@ class PromptFormatTest {
             // 這一頁沒有出現的名字不用放
             prompt shouldNotContain "阿健"
         }
+    }
+
+    @Test
+    fun `slow cores are left out`() {
+        // Snapdragon 8 Elite：兩種核心都很快，留兩個給系統
+        CpuGenerator.threads(List(6) { 3_532_800L } + List(2) { 4_320_000L }) shouldBe 6
+        // Snapdragon 8 Gen 2：三個省電核心不用
+        CpuGenerator.threads(List(3) { 2_016_000L } + List(4) { 2_803_200L } + 3_187_200L) shouldBe 5
+        CpuGenerator.threads(List(6) { 2_000_000L } + List(2) { 3_000_000L }) shouldBe 2
+        // 讀不到時脈
+        CpuGenerator.threads(List(8) { null }) shouldBe 6
+        CpuGenerator.threads(listOf(null, null)) shouldBe 2
     }
 }

@@ -151,6 +151,6 @@ class BubbleTest {
 
         val smooth = Pixels(300, 300, IntArray(90_000) { white })
         val quad = listOf(100f, 100f, 200f, 100f, 200f, 200f, 100f, 200f)
-        BackgroundRepair.repair(smooth, listOf(quad)) { _, _ -> error("unused") }.size shouldBe 0
+        BackgroundRepair.holes(smooth, listOf(quad)).size shouldBe 0
     }
 }

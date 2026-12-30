@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.ui.reader.loader.DownloadPageLoader
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
+import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.util.system.buildNotificationChannel
 import eu.kanade.tachiyomi.util.system.notificationBuilder
 import eu.kanade.tachiyomi.util.system.notify
@@ -28,6 +29,9 @@ import eu.kanade.tachiyomi.util.system.workManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +40,8 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihon.app.di.appGraph
@@ -175,31 +181,65 @@ class ChapterTranslation private constructor(private val context: Context) {
         val loader = DownloadPageLoader(ReaderChapter(chapter), manga, source, downloads, graph.downloadProvider)
         try {
             val pages = loader.getPages()
-            val title = "${manga.title} - ${chapter.name}"
+            return translate(chapterId, manga.id, "${manga.title} - ${chapter.name}", pages)
+        } finally {
+            loader.recycle()
+        }
+    }
+
+    /** 一頁在翻譯時，同時讀下一頁的字、補前面幾頁的背景（見 [ReaderTranslation.readInBackground]）。 */
+    private suspend fun translate(chapterId: Long, manga: Long, title: String, pages: List<ReaderPage>): Boolean? =
+        coroutineScope {
             var previous: PageTranslation? = null
             var complete = true
+            val repairs = ArrayDeque<Job>()
+
+            suspend fun attempt(page: ReaderPage, block: suspend () -> Unit) = try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "Failed to translate page ${page.number} of $title" }
+                complete = false
+            }
+
             for ((index, page) in pages.withIndex()) {
-                if (chapterId !in _queue.value) return null
+                if (chapterId !in _queue.value) {
+                    coroutineContext.cancelChildren()
+                    return@coroutineScope null
+                }
                 val progress = Progress(chapterId, title, index + 1, pages.size, cooling = false)
                 _progress.value = progress
                 // 正在看漫畫的話，先把那邊眼前的頁翻完
                 ReaderTranslation.awaitIdle()
                 coolDown { _progress.value = progress.copy(cooling = true) }
                 _progress.value = progress
-                try {
-                    previous = ReaderTranslation.translateInBackground(page, manga.id, previous)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logcat(LogPriority.ERROR, e) { "Failed to translate page ${page.number} of $title" }
-                    complete = false
+
+                val next = pages.getOrNull(index + 1)
+                val reading = launch {
+                    try {
+                        if (next != null) ReaderTranslation.readInBackground(next, manga)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // 輪到那一頁時會再讀一次
+                        logcat(LogPriority.WARN, e) { "Failed to read page ${next?.number} of $title" }
+                    }
                 }
+                attempt(page) {
+                    val translation = ReaderTranslation.translateInBackground(page, manga, previous)
+                    previous = translation
+                    if (translation != null) {
+                        repairs += launch { attempt(page) { ReaderTranslation.repairInBackground(page, translation) } }
+                    }
+                }
+                reading.join()
+                // 補背景跟不上時等一下，不要越積越多
+                while (repairs.size > MAX_REPAIRS) repairs.removeFirst().join()
             }
-            return complete
-        } finally {
-            loader.recycle()
+            repairs.joinAll()
+            complete
         }
-    }
 
     /** 整話連續翻會讓手機很燙：系統回報過熱時先停下來等。 */
     private suspend fun coolDown(onWait: () -> Unit) {
@@ -228,6 +268,7 @@ class ChapterTranslation private constructor(private val context: Context) {
         private const val KEY_QUEUE = "queue"
         private const val KEY_RESULT = "chapter_"
         private const val COOL_DOWN_MS = 15_000L
+        private const val MAX_REPAIRS = 2
 
         @Volatile
         private var instance: ChapterTranslation? = null

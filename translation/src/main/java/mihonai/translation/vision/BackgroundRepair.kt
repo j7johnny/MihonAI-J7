@@ -15,16 +15,14 @@ import kotlin.math.min
 /** 補好的一塊背景，左上角在整頁的 ([left], [top])。 */
 class Patch(val left: Int, val top: Int, val pixels: Pixels)
 
-/** 把圖上挖掉的地方（[hole] 是 true 的點）補起來，回傳一樣大的圖。 */
-fun interface Inpainter {
-    fun fill(image: Pixels, hole: BooleanArray): Pixels
-}
+/** 要補的一塊：整頁的 ([left], [top]) 開始的 [image]，其中 [mask] 是 true 的點要補。 */
+class Hole(val left: Int, val top: Int, val image: Pixels, val mask: BooleanArray)
 
 /**
  * MI-GAN（Picsart，MIT）：很小的補圖模型。輸入、輸出都是 0～255 的 RGB，遮罩 255 是保留、0 是要補的；
  * 裁切、縮放到 512×512、再貼回去，都已經包在模型裡。
  */
-internal class MiGan(model: ByteArray, threads: Int) : Inpainter, AutoCloseable {
+internal class MiGan(model: ByteArray, threads: Int) : AutoCloseable {
 
     private val environment = OnnxRuntime.environment
     private val session = OrtSession.SessionOptions().use { options ->
@@ -32,7 +30,8 @@ internal class MiGan(model: ByteArray, threads: Int) : Inpainter, AutoCloseable 
         environment.createSession(model, options)
     }
 
-    override fun fill(image: Pixels, hole: BooleanArray): Pixels {
+    /** 把 [hole] 是 true 的點補起來，回傳一樣大的圖。 */
+    fun fill(image: Pixels, hole: BooleanArray): Pixels {
         val size = image.width * image.height
         val rgb = ByteBuffer.allocateDirect(size * 3)
         for (shift in listOf(16, 8, 0)) for (i in 0 until size) rgb.put((image.argb[i] shr shift).toByte())
@@ -77,24 +76,24 @@ object BackgroundRepair {
     private const val SMOOTH = 3f
 
     /** [lines] 是要抹掉的每一行字（四角）。 */
-    fun repair(image: Pixels, lines: List<List<Float>>, inpainter: Inpainter): List<Patch> {
+    fun holes(image: Pixels, lines: List<List<Float>>): List<Hole> {
         val quads = lines.map(PageEraser::expand)
         val regions = quads.map { PageEraser.bounds(it).clip(image.width, image.height) }
             .filter { !it.isEmpty && !isSmooth(image, it) }
         return pieces(regions, image.width, image.height).map { piece ->
             val crop = image.crop(piece)
-            val hole = BooleanArray(piece.width * piece.height)
+            val mask = BooleanArray(piece.width * piece.height)
             for (quad in quads) {
                 val region = PageEraser.bounds(quad)
                 for (y in max(region.top, piece.top) until min(region.bottom, piece.bottom)) {
                     for (x in max(region.left, piece.left) until min(region.right, piece.right)) {
                         if (PageEraser.inside(quad, x + 0.5f, y + 0.5f)) {
-                            hole[(y - piece.top) * piece.width + x - piece.left] = true
+                            mask[(y - piece.top) * piece.width + x - piece.left] = true
                         }
                     }
                 }
             }
-            Patch(piece.left, piece.top, inpainter.fill(crop, hole))
+            Hole(piece.left, piece.top, crop, mask)
         }
     }
 

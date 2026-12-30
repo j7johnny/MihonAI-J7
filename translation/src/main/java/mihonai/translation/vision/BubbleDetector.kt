@@ -47,6 +47,7 @@ internal class BubbleDetector(private val model: OcrModel) : AutoCloseable by mo
         val columns = out.shape.last()
         return (0 until out.data.size / columns).mapNotNull { row ->
             fun value(i: Int) = out.data[row * columns + i]
+            if (value(CLASSES - 1) < MIN_SCORE) return@mapNotNull null
             val kind = (0 until columns - CLASSES).maxBy { value(CLASSES + it) }
             val score = value(CLASSES - 1) * value(CLASSES + kind)
             if (score < MIN_SCORE) return@mapNotNull null

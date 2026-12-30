@@ -58,6 +58,8 @@ fun ReaderTranslationOverlay(state: ReaderViewModel.State) {
 
     val menuVisible = state.menuVisible
     val pages = state.currentChapter?.pages
+    // 快看完一話時，下一話的前幾頁也先翻
+    val nextPages = state.viewerChapters?.nextChapter?.pages
     val currentPage = state.currentPage
     val page = pages?.getOrNull(currentPage - 1)
     // 條漫一次看得到好幾頁，前後各一頁一起換
@@ -66,12 +68,12 @@ fun ReaderTranslationOverlay(state: ReaderViewModel.State) {
     DisposableEffect(Unit) {
         onDispose { ReaderTranslation.release() }
     }
-    LaunchedEffect(enabled, model, pagesAhead, pages, currentPage) {
+    LaunchedEffect(enabled, model, pagesAhead, pages, nextPages, currentPage) {
         if (!enabled || pages == null) return@LaunchedEffect
         // 只在閱讀器看得到的時候翻，切到別的 App 就暫停
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if (!engine.isReady()) return@repeatOnLifecycle
-            ReaderTranslation.focus(pages, currentPage - 1)
+            ReaderTranslation.focus(pages + nextPages.orEmpty(), currentPage - 1)
             try {
                 awaitCancellation()
             } finally {

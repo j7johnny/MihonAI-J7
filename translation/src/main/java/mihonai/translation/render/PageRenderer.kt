@@ -17,7 +17,7 @@ import mihonai.translation.layout.VerticalText
 import mihonai.translation.ocr.Pixels
 import mihonai.translation.vision.BackgroundRepair
 import mihonai.translation.vision.BubbleShape
-import mihonai.translation.vision.Inpainter
+import mihonai.translation.vision.Hole
 import mihonai.translation.vision.Patch
 import java.util.Locale
 import kotlin.math.max
@@ -36,10 +36,10 @@ class PageRenderer {
         return Style(ink, PageEraser.isFlat(image, block.lines, ink.background))
     }
 
-    /** 用模型補好字後面的圖畫（素色的對話框不用）。很花時間，結果由呼叫端存起來，之後交給 [render]。 */
-    internal fun repair(image: Pixels, page: PageTranslation, inpainter: Inpainter): List<Patch> {
+    /** 字後面是圖畫、要用模型補的地方（素色的對話框不用）。補好之後交給 [render]。 */
+    internal fun holes(image: Pixels, page: PageTranslation): List<Hole> {
         val lines = page.blocks.filter { it.target.isNotBlank() && !style(image, it).flat }.flatMap { it.lines }
-        return if (lines.isEmpty()) emptyList() else BackgroundRepair.repair(image, lines, inpainter)
+        return if (lines.isEmpty()) emptyList() else BackgroundRepair.holes(image, lines)
     }
 
     internal fun render(image: Pixels, page: PageTranslation, patches: List<Patch> = emptyList()): Bitmap {

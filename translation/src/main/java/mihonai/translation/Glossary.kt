@@ -9,9 +9,16 @@ import kotlinx.serialization.json.Json
 import mihonai.translation.llm.Term
 import java.io.File
 
-/** 一部漫畫的人名對照表。[seen]：翻譯時看到、可能是人名的字，以及看到幾次；給編輯頁當建議。 */
+/**
+ * 一部漫畫的人名對照表。[seen]：翻譯時看到、可能是人名的字，以及看到幾次；給編輯頁當建議。
+ * [translated]：翻過這部漫畫。
+ */
 @Serializable
-data class Glossary(val terms: List<Term> = emptyList(), val seen: Map<String, Int> = emptyMap()) {
+data class Glossary(
+    val terms: List<Term> = emptyList(),
+    val seen: Map<String, Int> = emptyMap(),
+    val translated: Boolean = false,
+) {
 
     /** 還沒收進對照表的建議，常出現的在前。 */
     val suggestions: List<String>
@@ -68,9 +75,10 @@ class GlossaryStore(context: Context) {
 
     internal fun observe(manga: Long, texts: List<String>) {
         val names = Glossary.names(texts)
-        if (names.isEmpty()) return
+        if (names.isEmpty() && get(manga).value.translated) return
         change(manga) { glossary ->
-            glossary.copy(seen = names.fold(glossary.seen) { seen, name -> seen + (name to (seen[name] ?: 0) + 1) })
+            val seen = names.fold(glossary.seen) { seen, name -> seen + (name to (seen[name] ?: 0) + 1) }
+            glossary.copy(seen = seen, translated = true)
         }
     }
 

@@ -17,7 +17,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,9 +77,19 @@ object ReaderTranslation {
     private val drawn = object : LruCache<String, Pair<PageTranslation, ByteArray>>(DRAWN_BYTES) {
         override fun sizeOf(key: String, value: Pair<PageTranslation, ByteArray>) = value.second.size
     }
-    private val finished: MutableSet<ReaderPage> =
-        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
-    private val failed: MutableSet<ReaderPage> =
+    private val finished = pageSet()
+    private val failed = pageSet()
+
+    /** 字已經讀好（或正在讀），等著翻譯的頁。 */
+    private val prepared = pageSet()
+
+    /** 譯文已經可以看，但字後面的圖畫還沒補的頁。 */
+    private val unrepaired = pageSet()
+
+    /** 上面幾個集合改變時加一，讓等著的工作重看一次有沒有事做。 */
+    private val progress = MutableStateFlow(0)
+
+    private fun pageSet(): MutableSet<ReaderPage> =
         Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
 
     private var worker: Job? = null
@@ -201,6 +214,8 @@ object ReaderTranslation {
     fun onSettingsChanged() {
         finished.clear()
         failed.clear()
+        prepared.clear()
+        unrepaired.clear()
         drawn.evictAll()
         _peeking.value = emptySet()
         _status.value = Status.Idle
@@ -213,15 +228,37 @@ object ReaderTranslation {
         scope.launch { translated.forEach { reload(it) } }
     }
 
-    private suspend fun work() {
-        fun next(pages: List<ReaderPage>) = pages.firstOrNull { it !in finished && it !in failed }
+    /**
+     * 眼前的頁一翻好就顯示，字後面的圖畫之後再補。
+     * 翻譯在 NPU 上時處理器有空：同時先讀後面幾頁的字，輪到它們時就只剩翻譯。
+     */
+    private suspend fun work() = coroutineScope {
+        launch { each({ it !in finished && it !in failed }, ::process) }
+        launch { each({ it in unrepaired }, ::repair) }
+        launch {
+            each({ engine.canReadAhead && it !in prepared && it !in finished && it !in failed }) { page ->
+                prepared += page
+                read(page)
+            }
+        }
+    }
+
+    /**
+     * 一直挑 [window] 裡第一個 [wanted]、而且圖片已經載入的頁來做。
+     * 讀者翻走、不需要那一頁了，或眼前的頁也在等，就放下手上的先做眼前的。
+     */
+    private suspend fun each(wanted: (ReaderPage) -> Boolean, action: suspend (ReaderPage) -> Unit) {
+        val next = combine(window, progress) { pages, _ -> pages.filter(wanted) }
+            .flatMapLatest { pages -> combine(pages.map { it.statusFlow }) { pages.firstOrNull { it.isLoaded } } }
+            .filterNotNull()
         while (true) {
-            val page = next(window.first { next(it) != null }) ?: continue
+            val page = next.first()
             coroutineScope {
-                val job = launch { process(page) }
-                // 讀者已經翻走、不需要這一頁了：放棄，先翻眼前的
+                val job = launch { action(page) }
                 val watcher = launch {
-                    window.first { page !in it }
+                    window.first { pages ->
+                        page !in pages || pages.first().let { it !== page && it.isLoaded && wanted(it) }
+                    }
                     job.cancel()
                 }
                 job.join()
@@ -230,22 +267,26 @@ object ReaderTranslation {
         }
     }
 
+    private val ReaderPage.isLoaded get() = status == Page.State.Ready || status is Page.State.Error
+
     private suspend fun process(page: ReaderPage) {
         try {
-            if (page.statusFlow.first { it is Page.State.Ready || it is Page.State.Error } is Page.State.Error) {
+            if (page.status is Page.State.Error) {
                 failed += page
                 return
             }
-            val translated = translate(page)
+            prepared += page
+            val image = image(page)
+            val translation = image?.let {
+                engine.cached(it.key, page.mangaId) ?: translate(it, page.mangaId, previous(page)) {
+                    _status.value = Status.Translating(page.number)
+                }
+            }
             finished += page
             _status.value = Status.Idle
-            if (translated) {
-                val pages = synchronized(shown) {
-                    shown.filter { (it.key === page || (it.key as? InsertPage)?.parent === page) && !it.value }
-                        .keys.toList()
-                }
-                pages.forEach { reload(it) }
-            }
+            if (image == null || translation == null || translation.blocks.isEmpty()) return
+            if (engine.needsRepair(image.key, translation)) unrepaired += page
+            show(page, image, translation) { !it }
         } catch (e: CancellationException) {
             _status.value = Status.Idle
             throw e
@@ -253,43 +294,100 @@ object ReaderTranslation {
             logcat(LogPriority.ERROR, e) { "Failed to translate page ${page.number}" }
             failed += page
             _status.value = Status.Failed(e)
+        } finally {
+            progress.update { it + 1 }
         }
     }
 
-    /** 回傳這一頁有沒有譯文可以顯示。 */
-    private suspend fun translate(page: ReaderPage): Boolean = translate(page, page.mangaId, null) {
-        _status.value = Status.Translating(page.number)
-    }?.blocks.orEmpty().isNotEmpty()
+    private suspend fun repair(page: ReaderPage) {
+        attempt(page) {
+            val image = image(page) ?: return@attempt
+            val translation = engine.cached(image.key, page.mangaId) ?: return@attempt
+            if (engine.repair(image.key, translation) { decode(image.bytes) }) {
+                // 畫好的是簡單補過的，換成補好的
+                drawn.remove(image.key)
+                show(page, image, translation) { true }
+            }
+        }
+        // 讀者翻走而沒補完的不會到這裡：翻回來時再補
+        unrepaired -= page
+        progress.update { it + 1 }
+    }
 
-    /** 不在閱讀器裡的頁（整話翻譯）。沒有東西可翻（例如動畫圖片）時回傳 null。 */
-    suspend fun translateInBackground(page: ReaderPage, manga: Long, previous: PageTranslation?): PageTranslation? =
-        translate(page, manga, previous) {}
+    private suspend fun read(page: ReaderPage) = attempt(page) {
+        val image = image(page) ?: return@attempt
+        if (engine.cached(image.key, page.mangaId) == null) engine.read(image.key) { decodeStill(image.bytes) }
+    }
+
+    /** 失敗了也不影響閱讀的工作：只留紀錄。 */
+    private suspend fun attempt(page: ReaderPage, block: suspend () -> Unit) = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        logcat(LogPriority.WARN, e) { "Page ${page.number}" }
+    }
+
+    /** 前一頁的結果（翻好了才有），讓人名和語氣接得上。 */
+    private suspend fun previous(page: ReaderPage): PageTranslation? {
+        val before = page.chapter.pages?.getOrNull(page.index - 1)?.takeIf { it in finished } ?: return null
+        return image(before)?.let { engine.cached(it.key, before.mangaId) }
+    }
+
+    /** 讓檢視器換上譯文。[replace]：現在顯示的是不是譯文 → 要不要換。 */
+    private suspend fun show(
+        page: ReaderPage,
+        image: Image,
+        translation: PageTranslation,
+        replace: (Boolean) -> Boolean,
+    ) {
+        val pages = synchronized(shown) { shown.filter { it.key.base === page && replace(it.value) }.keys.toList() }
+        if (pages.isEmpty() || page in _peeking.value) return
+        // 先畫好再換，讀者就不會看到讀取中的圈圈
+        draw(image.key, image.bytes, translation)
+        pages.forEach { reload(it) }
+    }
+
+    /** 原圖和它在快取裡的鑰匙。 */
+    private class Image(val key: String, val bytes: ByteArray)
+
+    private suspend fun image(page: ReaderPage): Image? = withContext(Dispatchers.IO) {
+        val stream = page.stream ?: return@withContext null
+        val bytes = ((stream as? TranslatedStream)?.original ?: stream)().use { it.readBytes() }
+        Image(engine.key(bytes), bytes)
+    }
 
     private suspend fun translate(
-        page: ReaderPage,
+        image: Image,
         manga: Long?,
         previous: PageTranslation?,
         onStart: () -> Unit,
     ): PageTranslation? {
-        val stream = page.stream ?: return null
-        val bytes = withContext(Dispatchers.IO) {
-            ((stream as? TranslatedStream)?.original ?: stream)().use { it.readBytes() }
-        }
-        val key = engine.key(bytes)
-        engine.cached(key, manga)?.let { translation ->
-            if (!engine.needsRepair(key, translation)) return translation
-            onStart()
-            if (decode(bytes)?.let { engine.repair(key, it, translation) } == true) {
-                // 顯示中的是簡單補過的，換成補好的
-                drawn.remove(key)
-                setShown(page, false)
-            }
-            return translation
-        }
-        if (ImageUtil.isAnimatedAndSupported(Buffer().write(bytes))) return null
-        val bitmap = decode(bytes) ?: return null
+        engine.cached(image.key, manga)?.let { return it }
         onStart()
-        return engine.translate(key, bitmap, manga, previous)
+        return coroutineScope {
+            launch { engine.warmUp(manga) }
+            engine.translate(image.key, manga, previous) { decodeStill(image.bytes) }
+        }
+    }
+
+    /**
+     * 不在閱讀器裡的頁（整話翻譯）。沒有東西可翻（例如動畫圖片）時回傳 null。
+     * 背景另外用 [repairInBackground] 補，不用等它補完才翻下一頁。
+     */
+    suspend fun translateInBackground(page: ReaderPage, manga: Long, previous: PageTranslation?): PageTranslation? =
+        image(page)?.let { translate(it, manga, previous) {} }
+
+    suspend fun readInBackground(page: ReaderPage, manga: Long) {
+        if (!engine.canReadAhead) return
+        val image = image(page) ?: return
+        if (engine.cached(image.key, manga) == null) engine.read(image.key) { decodeStill(image.bytes) }
+    }
+
+    suspend fun repairInBackground(page: ReaderPage, translation: PageTranslation) {
+        if (!engine.settings.repairBackground.value) return
+        val image = image(page) ?: return
+        engine.repair(image.key, translation) { decode(image.bytes) }
     }
 
     private suspend fun reload(page: ReaderPage) = withContext(Dispatchers.Main) {
@@ -309,6 +407,10 @@ object ReaderTranslation {
         engine.render(key, bitmap, translation).compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)
         return output.toByteArray().also { drawn.put(key, translation to it) }
     }
+
+    /** 會動的圖片不翻。 */
+    private fun decodeStill(bytes: ByteArray): Bitmap? =
+        if (ImageUtil.isAnimatedAndSupported(Buffer().write(bytes))) null else decode(bytes)
 
     private fun decode(bytes: ByteArray): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
