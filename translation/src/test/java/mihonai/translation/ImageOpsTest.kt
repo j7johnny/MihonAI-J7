@@ -57,15 +57,13 @@ class ImageOpsTest {
         // 直排的一欄：由上到下變成由左到右，由右到左變成由上到下
         val box = TextBox(floatArrayOf(20f, 40f, 40f, 20f), floatArrayOf(5f, 5f, 55f, 55f), 1f)
         val (w, h) = 50 to 20
-        val full = 60
-        val out = FloatArray(3 * full * h)
-        ImageOps.cropNormalized(image, box, vertical = true, w, h, full, out, 0)
+        val out = FloatArray(3 * w * h)
+        ImageOps.cropNormalized(image, box, vertical = true, w, h, out)
         for (y in 0 until h) {
             for (x in 0 until w) {
                 val color = sample(40f - (y + 0.5f) - 0.5f, 5f + x + 0.5f - 0.5f, 2)
-                out[(2 * h + y) * full + x] shouldBe (color / 127.5f - 1f plusOrMinus 0.002f)
+                out[(2 * h + y) * w + x] shouldBe (color / 127.5f - 1f plusOrMinus 0.002f)
             }
-            out[y * full + w] shouldBe 0f
         }
     }
 }

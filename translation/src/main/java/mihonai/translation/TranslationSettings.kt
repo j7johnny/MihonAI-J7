@@ -32,6 +32,11 @@ class TranslationSettings(context: Context) {
     /** 用模型找出對話框；關掉時照字的距離分段。 */
     val detectBubbles: StateFlow<Boolean> = _detectBubbles.asStateFlow()
 
+    private val _onlyBubbles = MutableStateFlow(preferences.getBoolean(KEY_ONLY_BUBBLES, false))
+
+    /** 只翻對話框裡的字，狀聲詞和旁白保留原圖。要打開 [detectBubbles] 才有用。 */
+    val onlyBubbles: StateFlow<Boolean> = _onlyBubbles.asStateFlow()
+
     private val _repairBackground = MutableStateFlow(preferences.getBoolean(KEY_REPAIR, true))
 
     /** 用模型補字後面的圖畫；關掉時只把四周的顏色往內擴散。 */
@@ -82,6 +87,11 @@ class TranslationSettings(context: Context) {
         preferences.edit().putBoolean(KEY_BUBBLES, value).apply()
     }
 
+    fun setOnlyBubbles(value: Boolean) {
+        _onlyBubbles.value = value
+        preferences.edit().putBoolean(KEY_ONLY_BUBBLES, value).apply()
+    }
+
     fun setRepairBackground(value: Boolean) {
         _repairBackground.value = value
         preferences.edit().putBoolean(KEY_REPAIR, value).apply()
@@ -113,6 +123,7 @@ class TranslationSettings(context: Context) {
         const val KEY_OCR = "ocr"
         const val KEY_NPU = "npu"
         const val KEY_BUBBLES = "detect_bubbles"
+        const val KEY_ONLY_BUBBLES = "only_bubbles"
         const val KEY_REPAIR = "repair_background"
         const val KEY_PEEK = "peek_button"
         const val KEY_DOWNLOADS = "translate_downloads"

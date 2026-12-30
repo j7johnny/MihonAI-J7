@@ -6,6 +6,7 @@ import ai.onnxruntime.TensorInfo
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import mihonai.translation.ocr.BestOnly
 import mihonai.translation.ocr.OcrModel
 import mihonai.translation.ocr.OnnxRuntime
 import mihonai.translation.ocr.Tensor
@@ -63,7 +64,7 @@ internal class QnnCompiler(private val context: Context) : NpuCompiler {
     }
 
     private fun withBestOnly(model: File, directory: File): File = try {
-        File(directory, "best.onnx").also { BestOnly.convert(model, it) }
+        File(directory, "best.onnx").also { it.writeBytes(BestOnly.convert(model.readBytes())) }
     } catch (e: RuntimeException) {
         Log.w("MihonAI-NPU", "Cannot simplify the model output", e)
         model
@@ -91,15 +92,7 @@ internal class QnnCompiler(private val context: Context) : NpuCompiler {
                 }
                 return Tensor(full.shape.dropLast(1).toIntArray() + 2, out)
             }
-            return call(input, shape) { result ->
-                val index = result.get(BestOnly.INDEX).get() as OnnxTensor
-                val which = index.longBuffer
-                val probability = (result.get(BestOnly.PROB).get() as OnnxTensor).floatBuffer
-                val out = FloatArray(which.remaining() * 2) {
-                    if (it % 2 == 0) which.get(it / 2).toFloat() else probability.get(it / 2)
-                }
-                Tensor(index.info.shape.toInts() + 2, out)
-            }
+            return call(input, shape, BestOnly::read)
         }
 
         private fun <T> call(input: FloatArray, shape: IntArray, read: (OrtSession.Result) -> T): T {

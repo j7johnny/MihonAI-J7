@@ -114,10 +114,13 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     /** 目前的模型組合。換了就是不同的譯文，要重新翻。 */
     val setup: String get() {
         val ocr = settings.ocr.value
-        // 預設的文字辨識不寫出來：之前翻好的快取才能繼續用
-        val suffix = if (ocr == ModelCatalog.mangaOcr) "" else "-${ocr.id}"
-        return "${settings.model.value.id}$suffix-v$CACHE_VERSION"
+        // 預設的選擇不寫出來：之前翻好的快取才能繼續用
+        val reader = if (ocr == ModelCatalog.mangaOcr) "" else "-${ocr.id}"
+        val part = if (onlyBubbles) "-bubbles" else ""
+        return "${settings.model.value.id}$reader$part-v$CACHE_VERSION"
     }
+
+    private val onlyBubbles get() = settings.onlyBubbles.value && settings.detectBubbles.value
 
     /** 翻好的結果。[manga] 的對照表改過、而且這一頁用得到的話，當作還沒翻。 */
     fun cached(key: String, manga: Long?): PageTranslation? = try {
@@ -203,11 +206,13 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     ): PageTranslation {
         val spec = settings.model.value
         val started = SystemClock.elapsedRealtime()
+        // 整頁都找不到對話框時可能是沒偵測到，還是全部翻
+        val skipOutside = onlyBubbles && reading.blocks.any { it.bubble != null }
         val hasKana = reading.blocks.any { block -> block.text.any(::isKana) }
         val wanted = if (spec.format.japaneseOnly && !hasKana) {
             emptyList()
         } else {
-            reading.blocks.filter { isWorthTranslating(it.text) }
+            reading.blocks.filter { isWorthTranslating(it.text) && (it.bubble != null || !skipOutside) }
         }
         val terms = terms(manga, wanted.map { it.text })
         val targets = translate(spec, wanted.map { it.text }, previous, terms)
@@ -228,7 +233,9 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             )
         }
         if (manga != null && translated.isNotEmpty()) glossaries.observe(manga, wanted.map { it.text })
-        return PageTranslation(reading.width, reading.height, translated, terms).also { save(key, it) }
+        // 只記留下來的句子用到的對照，之後 [cached] 才比得出對照表有沒有改過
+        val used = terms.filter { term -> translated.any { term.source in it.source } }
+        return PageTranslation(reading.width, reading.height, translated, used).also { save(key, it) }
     }
 
     /** 簡轉繁會把人名裡的字也換掉（里奈 → 裡奈），換回對照表寫的。 */
@@ -331,6 +338,18 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             inpainter?.close()
             inpainter = null
         }
+        repairing.withLock { trimPatches() }
+    }
+
+    /** 補好的背景是圖片，看得多了會佔不少空間：太多時刪掉最舊的，再看到那一頁時重補。譯文都留著。 */
+    private fun trimPatches() {
+        var total = 0L
+        cacheDirectory.listFiles { file -> file.extension == "patches" }.orEmpty()
+            .sortedByDescending { it.lastModified() }
+            .forEach { file ->
+                total += file.length()
+                if (total > MAX_PATCHES_BYTES) file.delete()
+            }
     }
 
     private fun unloadLlm() {
@@ -424,7 +443,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
         private fun paddle(id: String, spec: PaddleSpec): LineReader {
             val detection = keep(OrtModel(models.file(spec.detection), THREADS))
-            val recognition = keep(OrtModel(models.file(spec.recognition), THREADS))
+            val recognition = keep(OrtModel.recognition(models.file(spec.recognition), THREADS))
             val npuOcr = if (onNpu) {
                 val directory = File(context.filesDir, "ai-npu")
                 val files = models.file(spec.detection) to models.file(spec.recognition)
@@ -452,6 +471,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         private val THREADS = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
         private const val SPARE_MEMORY = 700_000_000L
         private const val READINGS = 16
+        private const val MAX_PATCHES_BYTES = 300_000_000L
 
         /** 辨識、分段或提示的做法改變、舊結果不該再用時加一。 */
         private const val CACHE_VERSION = 1

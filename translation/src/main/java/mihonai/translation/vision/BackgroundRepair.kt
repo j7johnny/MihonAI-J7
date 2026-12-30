@@ -6,7 +6,9 @@ import ai.onnxruntime.OrtSession
 import mihonai.translation.layout.Box
 import mihonai.translation.ocr.OnnxRuntime
 import mihonai.translation.ocr.Pixels
+import mihonai.translation.ocr.sleepWhenIdle
 import mihonai.translation.render.PageEraser
+import mihonai.translation.render.PageEraser.forEachPoint
 import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.max
@@ -27,6 +29,7 @@ internal class MiGan(model: ByteArray, threads: Int) : AutoCloseable {
     private val environment = OnnxRuntime.environment
     private val session = OrtSession.SessionOptions().use { options ->
         options.setIntraOpNumThreads(threads)
+        options.sleepWhenIdle()
         environment.createSession(model, options)
     }
 
@@ -84,14 +87,7 @@ object BackgroundRepair {
             val crop = image.crop(piece)
             val mask = BooleanArray(piece.width * piece.height)
             for (quad in quads) {
-                val region = PageEraser.bounds(quad)
-                for (y in max(region.top, piece.top) until min(region.bottom, piece.bottom)) {
-                    for (x in max(region.left, piece.left) until min(region.right, piece.right)) {
-                        if (PageEraser.inside(quad, x + 0.5f, y + 0.5f)) {
-                            mask[(y - piece.top) * piece.width + x - piece.left] = true
-                        }
-                    }
-                }
+                quad.forEachPoint(piece) { x, y -> mask[(y - piece.top) * piece.width + x - piece.left] = true }
             }
             Hole(piece.left, piece.top, crop, mask)
         }

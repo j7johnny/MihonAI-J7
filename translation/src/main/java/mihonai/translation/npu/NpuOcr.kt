@@ -64,16 +64,18 @@ internal class NpuOcr(
     }
 
     val recognition: OcrModel = object : OcrModel {
-        // NPU 一次一行，每一行放進夠寬的裡面最窄的那種
-        override val rowsPerRun: Int
-            get() = if (npu.isUsable && rejected.none { it.startsWith("rec-") }) 1 else cpuRecognition.rowsPerRun
+        /** 有一種寬度不能用，就全部改用 CPU：CPU 可以同時讀好幾行，NPU 一次只能讀一行，混著用反而慢。 */
+        private val usesNpu get() = npu.isUsable && rejected.none { it.startsWith("rec-") }
+
+        override val parallelRuns: Int get() = if (usesNpu) 1 else cpuRecognition.parallelRuns
 
         override fun run(input: FloatArray, shape: IntArray) = cpuRecognition.run(input, shape)
 
         override fun runArgmax(input: FloatArray, shape: IntArray): Tensor {
-            val (rows, _, height, width) = shape
+            val (_, _, height, width) = shape
             val fixedWidth = WIDTHS.firstOrNull { it >= width }
-            if (rows != 1 || fixedWidth == null) return cpuRecognition.runArgmax(input, shape)
+            // 放進夠寬的裡面最窄的那種
+            if (fixedWidth == null || !usesNpu) return cpuRecognition.runArgmax(input, shape)
             val padded = pad(input, width, height, fixedWidth, height, BLANK)
             val fixed = intArrayOf(1, 3, height, fixedWidth)
             val model = model("rec-$fixedWidth", recognitionFile, fixed, bestOnly = true) { candidate ->

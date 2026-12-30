@@ -1,13 +1,14 @@
-package mihonai.translation.npu
+package mihonai.translation.ocr
 
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtSession
 import java.io.ByteArrayOutputStream
-import java.io.File
 
 /**
  * 把讀字模型（ONNX 檔）的輸出改成「每一格選哪個字、機率多少」。
  *
  * 原本的輸出是每一格對一萬八千多個字各給一個分數（一行好幾 MB），我們只要最大的那個。
- * 在 NPU 上直接選好再傳回來，不用搬那麼多資料。選出來的和原本完全一樣。
+ * 在模型裡直接選好再傳回來，不用搬那麼多資料。選出來的和原本完全一樣。
  *
  * 只改檔案裡「輸出」那一小段：拿掉原本的輸出，加上 ArgMax、ReduceMax 兩個節點；權重原封不動照抄。
  */
@@ -15,9 +16,19 @@ internal object BestOnly {
     const val INDEX = "best_index"
     const val PROB = "best_prob"
 
-    /** 改好存到 [to]。[from] 不是預期的樣子（輸出不只一個、太新的 ONNX 版本）時丟例外，不會留下寫到一半的檔案。 */
-    fun convert(from: File, to: File) {
-        val b = from.readBytes()
+    /** 改過的模型的輸出 → [OcrModel.runArgmax] 的格式。 */
+    fun read(result: OrtSession.Result): Tensor {
+        val index = result.get(INDEX).get() as OnnxTensor
+        val which = index.longBuffer
+        val probability = (result.get(PROB).get() as OnnxTensor).floatBuffer
+        val out = FloatArray(which.remaining() * 2) {
+            if (it % 2 == 0) which.get(it / 2).toFloat() else probability.get(it / 2)
+        }
+        return Tensor(index.info.shape.map { it.toInt() }.toIntArray() + 2, out)
+    }
+
+    /** [b] 是模型檔的內容。不是預期的樣子（輸出不只一個、太新的 ONNX 版本）時丟例外。 */
+    fun convert(b: ByteArray): ByteArray {
         val top = fields(b, 0, b.size)
         // ReduceMax 從第 18 版起換了寫法
         val opset = top.filter { it.number == OPSET }.maxOf { o ->
@@ -48,20 +59,14 @@ internal object BestOnly {
             output(INDEX, INT64) + output(PROB, FLOAT)
         val size = (graph.to - graph.from) - (out.to - out.start) + tail.size
 
-        val tmp = File(to.path + ".tmp")
-        try {
-            tmp.outputStream().buffered().use { o ->
-                o.write(b, 0, graph.start)
-                o.write(varint((GRAPH shl 3 or 2).toLong()) + varint(size.toLong()))
-                o.write(b, graph.from, out.start - graph.from)
-                o.write(b, out.to, graph.to - out.to)
-                o.write(tail)
-                o.write(b, graph.to, b.size - graph.to)
-            }
-            check(tmp.renameTo(to)) { "存不了 $to" }
-        } finally {
-            tmp.delete()
-        }
+        return ByteArrayOutputStream(b.size + tail.size + 8).also { o ->
+            o.write(b, 0, graph.start)
+            o.write(varint((GRAPH shl 3 or 2).toLong()) + varint(size.toLong()))
+            o.write(b, graph.from, out.start - graph.from)
+            o.write(b, out.to, graph.to - out.to)
+            o.write(tail)
+            o.write(b, graph.to, b.size - graph.to)
+        }.toByteArray()
     }
 
     // ── protobuf（ONNX 的檔案格式）只用得到的這一點點 ──

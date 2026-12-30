@@ -4,6 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.system.Os
+import android.util.Log
 import java.io.File
 import java.nio.FloatBuffer
 
@@ -34,8 +35,8 @@ interface OcrModel : AutoCloseable {
     /** 只要最後一維的最大值：回傳的形狀是原本去掉最後一維再加上 2（位置、機率）。 */
     fun runArgmax(input: FloatArray, shape: IntArray): Tensor
 
-    /** 一次給幾行字最快。 */
-    val rowsPerRun: Int get() = 8
+    /** 可以同時執行幾次。 */
+    val parallelRuns: Int get() = 1
 }
 
 internal object OnnxRuntime {
@@ -46,26 +47,38 @@ internal object OnnxRuntime {
     }
 }
 
-/** 用 ONNX Runtime 在 CPU 上執行的模型。 */
-class OrtModel private constructor(threads: Int, open: OrtEnvironment.(OrtSession.SessionOptions) -> OrtSession) :
-    OcrModel {
+/** 等下一步時睡著，不要空轉：量起來一樣快，但不會和翻譯模型搶處理器，也比較省電。 */
+internal fun OrtSession.SessionOptions.sleepWhenIdle() = addConfigEntry("session.intra_op.allow_spinning", "0")
 
-    constructor(file: File, threads: Int) : this(threads, { createSession(file.path, it) })
-    constructor(model: ByteArray, threads: Int) : this(threads, { createSession(model, it) })
+/** 用 ONNX Runtime 在 CPU 上執行的模型。 */
+class OrtModel private constructor(
+    threads: Int,
+    override val parallelRuns: Int,
+    open: OrtEnvironment.(OrtSession.SessionOptions) -> OrtSession,
+) : OcrModel {
+
+    constructor(file: File, threads: Int) : this(threads, 1, { createSession(file.path, it) })
+    constructor(model: ByteArray, threads: Int) : this(threads, 1, { createSession(model, it) })
 
     private val environment = OnnxRuntime.environment
     private val session = OrtSession.SessionOptions().use { options ->
         options.setIntraOpNumThreads(threads)
         options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+        options.sleepWhenIdle()
         environment.open(options)
     }
     private val inputName = session.inputNames.first()
+    private val picksBest = BestOnly.INDEX in session.outputNames
 
-    override fun run(input: FloatArray, shape: IntArray): Tensor = call(input, shape) { outShape, buffer ->
-        Tensor(outShape, FloatArray(buffer.remaining()).also(buffer::get))
+    override fun run(input: FloatArray, shape: IntArray): Tensor = call(input, shape) { result ->
+        val buffer = result.scores.floatBuffer
+        Tensor(result.scores.shape, FloatArray(buffer.remaining()).also(buffer::get))
     }
 
-    override fun runArgmax(input: FloatArray, shape: IntArray): Tensor = call(input, shape) { outShape, buffer ->
+    override fun runArgmax(input: FloatArray, shape: IntArray): Tensor = call(input, shape) { result ->
+        if (picksBest) return@call BestOnly.read(result)
+        val outShape = result.scores.shape
+        val buffer = result.scores.floatBuffer
         val classes = outShape.last()
         val rows = buffer.remaining() / classes
         val row = FloatArray(classes)
@@ -80,16 +93,33 @@ class OrtModel private constructor(threads: Int, open: OrtEnvironment.(OrtSessio
         Tensor(outShape.copyOf().also { it[it.lastIndex] = 2 }, out)
     }
 
-    private inline fun <T> call(input: FloatArray, shape: IntArray, read: (IntArray, FloatBuffer) -> T): T {
+    private val OrtSession.Result.scores get() = this[0] as OnnxTensor
+    private val OnnxTensor.shape get() = info.shape.map { it.toInt() }.toIntArray()
+
+    private inline fun <T> call(input: FloatArray, shape: IntArray, read: (OrtSession.Result) -> T): T {
         val dims = LongArray(shape.size) { shape[it].toLong() }
         return OnnxTensor.createTensor(environment, FloatBuffer.wrap(input), dims).use { tensor ->
-            session.run(mapOf(inputName to tensor)).use { result ->
-                val output = result[0] as OnnxTensor
-                val outShape = output.info.shape
-                read(IntArray(outShape.size) { outShape[it].toInt() }, output.floatBuffer)
-            }
+            session.run(mapOf(inputName to tensor)).use(read)
         }
     }
 
     override fun close() = session.close()
+
+    companion object {
+        /**
+         * 讀字的模型。一行字很小，每個核心各讀一行，比幾個核心合算一行快得多，所以同時讀 [threads] 行。
+         * 選最大的那一步也放進模型裡做，不用把每個字的分數都搬出來。只能用 [runArgmax]。
+         */
+        fun recognition(file: File, threads: Int) = OrtModel(1, threads) { createSession(simplified(file), it) }
+
+        private fun simplified(file: File): ByteArray {
+            val model = file.readBytes()
+            return try {
+                BestOnly.convert(model)
+            } catch (e: RuntimeException) {
+                Log.w("MihonAI", "Cannot simplify the model output", e)
+                model
+            }
+        }
+    }
 }

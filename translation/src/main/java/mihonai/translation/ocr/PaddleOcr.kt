@@ -1,5 +1,8 @@
 package mihonai.translation.ocr
 
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -68,48 +71,43 @@ class PaddleOcr(
     // ── 辨識 ────────────────────────────────────────────────────
 
     fun read(image: Pixels, boxes: List<TextBox>, maxLines: Int = MAX_LINES): List<OcrLine> {
-        class Item(val box: TextBox, val vertical: Boolean, val ratio: Float)
-
-        val items = boxes.mapNotNull { b ->
-            val w = b.width
-            val h = b.height
-            if (w < 2f || h < 2f) return@mapNotNull null
-            // 又高又窄的框是直排：轉 90 度（逆時針）變成橫的再讀，模型就是這樣訓練的
-            val vertical = h >= w * VERTICAL_RATIO
-            Item(b, vertical, if (vertical) h / w else w / h)
-        }
-            // 整頁密密麻麻的字（報紙、說明書）會有幾百行，全部讀完要很久：只讀比較大的
-            .sortedByDescending { it.box.width * it.box.height }
+        // 整頁密密麻麻的字（報紙、說明書）會有幾百行，全部讀完要很久：只讀比較大的
+        val chosen = boxes.filter { it.width >= 2f && it.height >= 2f }
+            .sortedByDescending { it.width * it.height }
             .take(maxLines)
-            .sortedBy { it.ratio }
-
-        val out = ArrayList<OcrLine>(items.size)
-        var from = 0
-        while (from < items.size) {
-            val rows = rec.rowsPerRun
-            val batch = items.subList(from, min(items.size, from + rows))
-            from += batch.size
-            // 這一批裡最寬的決定輸入的寬度；比較窄的右邊補 0（一行一行來時，補多少由模型自己決定）
-            val minRatio = if (rows == 1) 0f else REC_MIN_WIDTH.toFloat() / REC_HEIGHT
-            val maxRatio = max(minRatio, batch.maxOf { it.ratio })
-            val width = ceil(REC_HEIGHT * maxRatio).toInt().coerceIn(1, REC_MAX_WIDTH)
-            val plane = REC_HEIGHT * width
-            val input = FloatArray(batch.size * 3 * plane)
-            for ((i, item) in batch.withIndex()) {
-                val w = min(width, max(1, ceil(REC_HEIGHT * item.ratio).toInt()))
-                ImageOps.cropNormalized(image, item.box, item.vertical, w, REC_HEIGHT, width, input, i * 3 * plane)
-            }
-            val result = rec.runArgmax(input, intArrayOf(batch.size, 3, REC_HEIGHT, width))
-            val steps = result.shape[1]
-            for ((i, item) in batch.withIndex()) {
-                val (text, confidence) = Ctc.decode(result.data, i * steps * 2, steps, keys)
-                if (text.isNotBlank() && confidence >= REC_MIN_CONFIDENCE) {
-                    out += OcrLine(text.trim(), item.box, confidence, item.vertical)
-                }
-            }
+        // 長的先讀：最後才輪到長的話，其他執行緒只能等它
+        val lines = inParallel(chosen.sortedByDescending { max(it.width / it.height, it.height / it.width) }) {
+            readLine(image, it)
         }
         // 由上到下、由左到右（和辨識的順序無關，呼叫端通常還會再整理）
-        return out.sortedWith(compareBy({ it.box.top }, { it.box.left }))
+        return lines.filterNotNull().sortedWith(compareBy({ it.box.top }, { it.box.left }))
+    }
+
+    /** 一行一行各自讀，寬度剛好就好。幾行合成一批的話，短的要補白到和最長的一樣寬，白白多算。 */
+    private fun readLine(image: Pixels, box: TextBox): OcrLine? {
+        // 又高又窄的框是直排：轉 90 度（逆時針）變成橫的再讀，模型就是這樣訓練的
+        val vertical = box.height >= box.width * VERTICAL_RATIO
+        val ratio = if (vertical) box.height / box.width else box.width / box.height
+        val width = ceil(REC_HEIGHT * ratio).toInt().coerceIn(1, REC_MAX_WIDTH)
+        val input = FloatArray(3 * REC_HEIGHT * width)
+        ImageOps.cropNormalized(image, box, vertical, width, REC_HEIGHT, input)
+        val result = rec.runArgmax(input, intArrayOf(1, 3, REC_HEIGHT, width))
+        val (text, confidence) = Ctc.decode(result.data, 0, result.shape[1], keys)
+        if (text.isBlank() || confidence < REC_MIN_CONFIDENCE) return null
+        return OcrLine(text.trim(), box, confidence, vertical)
+    }
+
+    private fun <T, R> inParallel(items: List<T>, action: (T) -> R): List<R> {
+        val threads = min(rec.parallelRuns, items.size)
+        if (threads <= 1) return items.map(action)
+        val pool = Executors.newFixedThreadPool(threads)
+        try {
+            return items.map { pool.submit(Callable { action(it) }) }.map { it.get() }
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     companion object {
@@ -118,7 +116,6 @@ class PaddleOcr(
         internal val DET_STD = floatArrayOf(0.229f, 0.224f, 0.225f)
 
         private const val REC_HEIGHT = 48
-        private const val REC_MIN_WIDTH = 320
         private const val REC_MAX_WIDTH = 2400
         private const val REC_MIN_CONFIDENCE = 0.5f
 
@@ -258,20 +255,10 @@ object ImageOps {
     }
 
     /**
-     * 把 [box] 框住的那一行字裁下來、拉正，縮成 [w]×[h] 寫進 [out]（從 [offset] 開始，整面寬 [fullWidth]，
-     * 右邊沒寫到的地方維持 0）。顏色換算成 -1～1。
+     * 把 [box] 框住的那一行字裁下來、拉正，縮成 [w]×[h] 寫進 [out]。顏色換算成 -1～1。
      * [vertical]：直排，逆時針轉 90 度，讓「由上到下」變成「由左到右」。
      */
-    fun cropNormalized(
-        src: Pixels,
-        box: TextBox,
-        vertical: Boolean,
-        w: Int,
-        h: Int,
-        fullWidth: Int,
-        out: FloatArray,
-        offset: Int,
-    ) {
+    fun cropNormalized(src: Pixels, box: TextBox, vertical: Boolean, w: Int, h: Int, out: FloatArray) {
         // 框的三個角決定一個平行四邊形：0 左上、沿上邊到 1、沿左邊到 3。
         // 轉正之後往右走的方向（along）和往下走的方向（across）在原圖上是哪個方向：
         // 橫排就是沿上邊、沿左邊；直排（逆時針轉 90 度）往右是原本的由上到下，往下是原本的由右到左
@@ -288,7 +275,7 @@ object ImageOps {
         val stride = src.width
         val maxX = (src.width - 1).toFloat()
         val maxY = (src.height - 1).toFloat()
-        val plane = fullWidth * h
+        val plane = w * h
         val scale = 2f / (kAlong * kAcross * 255f)
         for (y in 0 until h) {
             for (x in 0 until w) {
@@ -327,7 +314,7 @@ object ImageOps {
                         b += (p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 + (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11
                     }
                 }
-                val to = offset + y * fullWidth + x
+                val to = y * w + x
                 out[to] = b * scale - 1f
                 out[plane + to] = g * scale - 1f
                 out[2 * plane + to] = r * scale - 1f

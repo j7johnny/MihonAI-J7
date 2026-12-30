@@ -80,6 +80,8 @@
     <string name="mihonai_header_page">Bubbles and artwork</string>
     <string name="mihonai_bubbles">Find speech bubbles with AI</string>
     <string name="mihonai_bubbles_summary">Keeps the text of different bubbles apart and fits the translation to the shape of each bubble. Adds less than a second per page. When off, text is grouped by distance.</string>
+    <string name="mihonai_only_bubbles">Only translate speech bubbles</string>
+    <string name="mihonai_only_bubbles_summary">Faster and easier on the battery: sound effects and narration outside bubbles keep the original picture. Needs bubble detection above.</string>
     <string name="mihonai_repair">Restore artwork with AI</string>
     <string name="mihonai_repair_summary">Redraws the picture behind removed sound effects. Only used for text on artwork, a few seconds per spot. When off, the area is filled with nearby colours.</string>
     <string name="mihonai_peek">Show original</string>

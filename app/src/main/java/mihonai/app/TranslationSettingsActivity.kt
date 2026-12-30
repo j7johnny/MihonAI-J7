@@ -106,6 +106,7 @@ private fun TranslationSettings() {
     val npuState by engine.npu.state.collectAsState()
     val npuProblem by engine.npu.problem.collectAsState()
     val detectBubbles by settings.detectBubbles.collectAsState()
+    val onlyBubbles by settings.onlyBubbles.collectAsState()
     val repairBackground by settings.repairBackground.collectAsState()
     val peekButton by settings.peekButton.collectAsState()
     val pagesAhead by settings.pagesAhead.collectAsState()
@@ -221,6 +222,15 @@ private fun TranslationSettings() {
         detectBubbles,
         onChange = settings::setDetectBubbles,
     )
+    SwitchItem(
+        R.string.mihonai_only_bubbles,
+        stringResource(R.string.mihonai_only_bubbles_summary),
+        onlyBubbles,
+        enabled = detectBubbles,
+    ) {
+        settings.setOnlyBubbles(it)
+        ReaderTranslation.onSettingsChanged()
+    }
     SwitchItem(R.string.mihonai_repair, stringResource(R.string.mihonai_repair_summary), repairBackground) {
         settings.setRepairBackground(it)
         ReaderTranslation.onSettingsChanged()

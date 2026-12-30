@@ -24,7 +24,11 @@ internal object PageEraser {
 
     /** 素色的背景：直接塗成 [background]。直接改寫 [image]。 */
     fun paint(image: Pixels, lines: List<List<Float>>, background: Int) {
-        for (line in lines.map(::expand)) fill(image, line, bounds(line).clip(image.width, image.height), background)
+        for (line in lines) {
+            expand(line).forEachPoint(Box(0, 0, image.width, image.height)) { x, y ->
+                image.argb[y * image.width + x] = background
+            }
+        }
     }
 
     /** 背景是圖畫：有補好的背景（[patches]）就貼上，沒有的話從四周把顏色往內擴散。直接改寫 [image]。 */
@@ -40,19 +44,13 @@ internal object PageEraser {
     private fun covers(patch: Patch, region: Box) = region.left >= patch.left && region.top >= patch.top &&
         region.right <= patch.left + patch.pixels.width && region.bottom <= patch.top + patch.pixels.height
 
-    private fun paste(image: Pixels, line: List<Float>, region: Box, patch: Patch) {
-        for (y in region.top until region.bottom) {
-            for (x in region.left until region.right) {
-                if (!inside(line, x + 0.5f, y + 0.5f)) continue
-                image.argb[y * image.width + x] =
-                    patch.pixels.argb[(y - patch.top) * patch.pixels.width + x - patch.left]
-            }
-        }
+    private fun paste(image: Pixels, line: FloatArray, region: Box, patch: Patch) = line.forEachPoint(region) { x, y ->
+        image.argb[y * image.width + x] = patch.pixels.argb[(y - patch.top) * patch.pixels.width + x - patch.left]
     }
 
     /** 原文周圍幾乎都是 [background]：可以直接塗掉。 */
     fun isFlat(image: Pixels, lines: List<List<Float>>, background: Int): Boolean =
-        isFlatAround(image, lines.map { bounds(it).clip(image.width, image.height) }, background)
+        isFlatAround(image, lines.map { bounds(it.toFloatArray()).clip(image.width, image.height) }, background)
 
     private fun isFlatAround(image: Pixels, regions: List<Box>, background: Int): Boolean {
         var same = 0
@@ -70,20 +68,13 @@ internal object PageEraser {
         return total == 0 || same >= total * FLAT_RATIO
     }
 
-    private fun fill(image: Pixels, line: List<Float>, region: Box, color: Int) {
-        for (y in region.top until region.bottom) {
-            for (x in region.left until region.right) {
-                if (inside(line, x + 0.5f, y + 0.5f)) image.argb[y * image.width + x] = color
-            }
-        }
-    }
-
-    private fun inpaint(image: Pixels, line: List<Float>, region: Box) {
+    private fun inpaint(image: Pixels, line: FloatArray, region: Box) {
         // 多留一圈原圖當作擴散的來源
         val outer = region.inflate(1).clip(image.width, image.height)
         val w = outer.width
         val h = outer.height
-        val mask = BooleanArray(w * h) { i -> inside(line, outer.left + i % w + 0.5f, outer.top + i / w + 0.5f) }
+        val mask = BooleanArray(w * h)
+        line.forEachPoint(outer) { x, y -> mask[(y - outer.top) * w + x - outer.left] = true }
         val source = IntArray(w * h) { i -> image.argb[(outer.top + i / w) * image.width + outer.left + i % w] }
         val channels = Array(3) { c -> FloatArray(w * h) { ((source[it] shr (16 - c * 8)) and 0xFF).toFloat() } }
         for (channel in channels) {
@@ -148,7 +139,7 @@ internal object PageEraser {
             abs((a and 0xFF) - (b and 0xFF)) <= TOLERANCE
 
     /** 偵測框有時會切到筆畫的末端，抹的時候往外多抹一點，才不會留下黑點。 */
-    internal fun expand(q: List<Float>): List<Float> {
+    internal fun expand(q: List<Float>): FloatArray {
         val width = hypot(q[2] - q[0], q[3] - q[1])
         val height = hypot(q[6] - q[0], q[7] - q[1])
         val margin = min(width, height) * EXPAND_RATIO
@@ -157,7 +148,7 @@ internal object PageEraser {
         val uy = (q[3] - q[1]) / max(1f, width) * margin
         val vx = (q[6] - q[0]) / max(1f, height) * margin
         val vy = (q[7] - q[1]) / max(1f, height) * margin
-        return listOf(
+        return floatArrayOf(
             q[0] - ux - vx,
             q[1] - uy - vy,
             q[2] + ux - vx,
@@ -169,20 +160,31 @@ internal object PageEraser {
         )
     }
 
-    internal fun bounds(q: List<Float>) = Box(
+    internal fun bounds(q: FloatArray) = Box(
         floor(minOf(q[0], q[2], q[4], q[6])).toInt(),
         floor(minOf(q[1], q[3], q[5], q[7])).toInt(),
         ceil(maxOf(q[0], q[2], q[4], q[6])).toInt(),
         ceil(maxOf(q[1], q[3], q[5], q[7])).toInt(),
     )
 
-    /** 點在凸四邊形裡（四角順時針排列）。 */
-    internal fun inside(q: List<Float>, x: Float, y: Float): Boolean {
-        for (i in 0..3) {
-            val j = (i + 1) % 4
-            val cross = (q[j * 2] - q[i * 2]) * (y - q[i * 2 + 1]) - (q[j * 2 + 1] - q[i * 2 + 1]) * (x - q[i * 2])
-            if (cross < 0) return false
+    /** 對 [area] 裡、落在這個凸四邊形（四角順時針排列）裡的每一點呼叫 [action]。一列一列算出從哪裡到哪裡。 */
+    internal inline fun FloatArray.forEachPoint(area: Box, action: (x: Int, y: Int) -> Unit) {
+        val region = bounds(this)
+        for (y in max(region.top, area.top) until min(region.bottom, area.bottom)) {
+            var from = max(region.left, area.left).toFloat()
+            var to = min(region.right, area.right) - 1f
+            for (i in 0..3) {
+                val j = (i + 1) % 4
+                val dy = this[j * 2 + 1] - this[i * 2 + 1]
+                // 在這一邊的內側：inner - dy * x >= 0（點取像素的中心）
+                val inner = (this[j * 2] - this[i * 2]) * (y + 0.5f - this[i * 2 + 1]) + dy * (this[i * 2] - 0.5f)
+                when {
+                    dy > 0 -> to = min(to, floor(inner / dy))
+                    dy < 0 -> from = max(from, ceil(inner / dy))
+                    inner < 0 -> to = from - 1
+                }
+            }
+            for (x in from.toInt()..to.toInt()) action(x, y)
         }
-        return true
     }
 }

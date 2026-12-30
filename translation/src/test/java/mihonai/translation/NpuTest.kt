@@ -95,7 +95,7 @@ class NpuTest {
         val output = ocr.recognition.runArgmax(FloatArray(3 * 48 * 160), intArrayOf(1, 3, 48, 160))
 
         output.data[0] shouldBe 0f
-        ocr.recognition.rowsPerRun shouldBe cpu.rowsPerRun
+        ocr.recognition.parallelRuns shouldBe cpu.parallelRuns
     }
 
     @Test
