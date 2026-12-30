@@ -19,7 +19,9 @@ import kotlin.math.roundToInt
 internal class VerticalRereader(private val reader: LineReader) {
 
     fun read(image: Pixels, first: List<OcrLine>, found: Bubbles): List<OcrLine> {
-        val areas = areas(found).mapNotNull { area(image, it, first) }
+        val texts = texts(found)
+        val areas = texts.mapNotNull { area(image, it, first, isBubble = false) } +
+            withoutText(found.bubbles, texts).mapNotNull { area(image, it, first, isBubble = true) }
         if (areas.isEmpty()) return first
         val columns = areas.flatMap { it.columns }
         // 太大的紙很佔記憶體，字多的時候分成幾張
@@ -41,26 +43,30 @@ internal class VerticalRereader(private val reader: LineReader) {
         val size get() = until - from
     }
 
-    private fun areas(found: Bubbles): List<Box> {
-        val texts = found.texts + found.freeTexts.filter { free ->
-            found.texts.none { BubbleDetector.overlap(free, it) >= 0.5f }
-        }
-        // 找到對話框、卻沒找到裡面的字在哪裡：用整個對話框，框線之後會去掉
-        return texts + found.bubbles.filter { bubble ->
-            texts.none {
-                (it.left + it.right) / 2 in bubble.left..bubble.right &&
-                    (it.top + it.bottom) / 2 in bubble.top..bubble.bottom
-            }
+    private fun texts(found: Bubbles): List<Box> = found.texts + found.freeTexts.filter { free ->
+        found.texts.none { BubbleDetector.overlap(free, it) >= 0.5f }
+    }
+
+    /** 找到對話框、卻沒找到裡面的字在哪裡。 */
+    private fun withoutText(bubbles: List<Box>, texts: List<Box>) = bubbles.filter { bubble ->
+        texts.none {
+            (it.left + it.right) / 2 in bubble.left..bubble.right &&
+                (it.top + it.bottom) / 2 in bubble.top..bubble.bottom
         }
     }
 
-    private fun area(image: Pixels, box: Box, first: List<OcrLine>): Area? {
+    private fun area(image: Pixels, box: Box, first: List<OcrLine>, isBubble: Boolean): Area? {
         // 只有一個字的看不出方向
         val known = first.filter { it.text.length > 1 && isIn(it.box, box) }
         val upright = known.filter { it.vertical }
         val vertical = if (known.isEmpty()) null else upright.size * 2 >= known.size
         val size = if (upright.isEmpty()) null else median(upright.map { it.box.right - it.box.left })
-        val region = region(image, box, upright, size) ?: return null
+        // 整個對話框的話往內縮一點，框線才會碰到邊、被去掉
+        val region = if (isBubble) {
+            box.inflate(-max(2, min(box.width, box.height) / 25)).takeIf { !it.isEmpty } ?: return null
+        } else {
+            region(image, box, upright, size) ?: return null
+        }
 
         val gray = Gray.of(image, region)
         val inverted = gray.values.count { it < DARK } * 2 >= gray.values.size
@@ -286,7 +292,9 @@ internal class VerticalRereader(private val reader: LineReader) {
         for (area in areas) {
             val (read, unread) = area.columns.partition { column -> column.text.any { it.isLetterOrDigit() } }
             if (read.isEmpty()) continue
-            result.removeAll { old -> isIn(old.box, area.box) && unread.none { covers(it, old) } }
+            result.removeAll { old ->
+                (isIn(old.box, area.box) || read.any { covers(it, old) }) && unread.none { covers(it, old) }
+            }
             // 只有點的欄 ML Kit 常常不回報，但譯文貼上去之前要抹掉
             for (column in read + unread.filter { it.dots && result.none { old -> covers(it, old) } }) {
                 val text = if (column in read) column.text else "……"

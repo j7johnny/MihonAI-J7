@@ -14,6 +14,8 @@ import mihonai.translation.ocr.TextBox
 import mihonai.translation.ocr.VerticalRereader
 import mihonai.translation.vision.Bubbles
 import org.junit.jupiter.api.Test
+import kotlin.math.cos
+import kotlin.math.sin
 
 class VerticalRereaderTest {
 
@@ -89,12 +91,25 @@ class VerticalRereaderTest {
     }
 
     @Test
+    fun `a column just outside the area found is not kept twice`() {
+        column(200, 100, 4)
+        // 第一次讀到的範圍比較寬，大半在找到的範圍外面
+        val first = listOf(line("四個錯字", 180, 98, 224, 194))
+
+        val lines = VerticalRereader(CountingReader())
+            .read(page, first, Bubbles(emptyList(), listOf(Box(203, 95, 218, 200))))
+
+        lines.map { it.text } shouldContainExactly listOf("0字字字字")
+    }
+
+    @Test
     fun `the outline of a bubble is not read`() {
         column(200, 120, 3)
-        // 對話框的框線穿過裁切的範圍
-        fill(150, 60, 2, 200)
-        fill(150, 60, 110, 2)
-        val bubble = Box(150, 60, 260, 260)
+        val bubble = Box(150, 60, 270, 260)
+        for (degree in 0 until 720) {
+            val angle = Math.toRadians(degree / 2.0)
+            fill((209 + 58 * cos(angle)).toInt(), (159 + 98 * sin(angle)).toInt(), 2, 2)
+        }
 
         val lines = VerticalRereader(CountingReader()).read(page, emptyList(), Bubbles(listOf(bubble), emptyList()))
 
