@@ -91,6 +91,18 @@ class VerticalRereaderTest {
     }
 
     @Test
+    fun `a column just outside the area found is not kept twice`() {
+        column(200, 100, 4)
+        // 第一次讀到的範圍比較寬，大半在找到的範圍外面
+        val first = listOf(line("四個錯字", 180, 98, 224, 194))
+
+        val lines = VerticalRereader(CountingReader())
+            .read(page, first, Bubbles(emptyList(), listOf(Box(203, 95, 218, 200))))
+
+        lines.map { it.text } shouldContainExactly listOf("0字字字字")
+    }
+
+    @Test
     fun `the outline of a bubble is not read`() {
         column(200, 120, 3)
         val bubble = Box(150, 60, 270, 260)

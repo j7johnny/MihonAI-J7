@@ -292,7 +292,9 @@ internal class VerticalRereader(private val reader: LineReader) {
         for (area in areas) {
             val (read, unread) = area.columns.partition { column -> column.text.any { it.isLetterOrDigit() } }
             if (read.isEmpty()) continue
-            result.removeAll { old -> isIn(old.box, area.box) && unread.none { covers(it, old) } }
+            result.removeAll { old ->
+                (isIn(old.box, area.box) || read.any { covers(it, old) }) && unread.none { covers(it, old) }
+            }
             // 只有點的欄 ML Kit 常常不回報，但譯文貼上去之前要抹掉
             for (column in read + unread.filter { it.dots && result.none { old -> covers(it, old) } }) {
                 val text = if (column in read) column.text else "……"
