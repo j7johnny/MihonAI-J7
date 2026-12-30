@@ -102,6 +102,7 @@ private fun TranslationSettings() {
     val enabled by settings.enabled.collectAsState()
     val model by settings.model.collectAsState()
     val ocr by settings.ocr.collectAsState()
+    val rereadVertical by settings.rereadVertical.collectAsState()
     val useNpu by settings.useNpu.collectAsState()
     val npuState by engine.npu.state.collectAsState()
     val npuProblem by engine.npu.problem.collectAsState()
@@ -183,6 +184,19 @@ private fun TranslationSettings() {
     ModelPicker(ModelCatalog.ocrs, ocr, states, engine.models) {
         settings.setOcr(it)
         ReaderTranslation.onSettingsChanged()
+    }
+    if (ocr == ModelCatalog.mlKitOcr) {
+        SwitchItem(
+            R.string.mihonai_reread,
+            stringResource(
+                if (detectBubbles) R.string.mihonai_reread_summary else R.string.mihonai_reread_needs_bubbles,
+            ),
+            checked = rereadVertical && detectBubbles,
+            enabled = detectBubbles,
+        ) {
+            settings.setRereadVertical(it)
+            ReaderTranslation.onSettingsChanged()
+        }
     }
 
     Header(R.string.mihonai_header_llm)

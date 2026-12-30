@@ -46,13 +46,27 @@ class PaddleReader(private val ocr: PaddleOcr) : LineReader {
     }
 }
 
-/** 整頁漫畫 → 照閱讀順序排好的文字塊。[findBubbles] 找不到對話框時照字的距離分段。 */
-class PageReader(private val reader: LineReader, private val findBubbles: (Pixels) -> Bubbles? = { null }) {
-
+/**
+ * 整頁漫畫 → 照閱讀順序排好的文字塊。[findBubbles] 找不到對話框時照字的距離分段。
+ * [rereadVertical]：直排的字排成橫的再讀一次（見 [VerticalRereader]），需要 [findBubbles]。
+ */
+class PageReader(
+    private val reader: LineReader,
+    private val rereadVertical: Boolean = false,
+    private val findBubbles: (Pixels) -> Bubbles? = { null },
+) {
     fun read(image: Pixels): List<TextBlock> {
-        val lines = reader.read(image)
+        val first = reader.read(image)
+        // 要再讀一次的話，第一次整頁都沒讀到也可能是漏讀
+        if (first.isEmpty() && !rereadVertical) return emptyList()
+        val found = findBubbles(image)
+        val lines = if (rereadVertical && found != null) {
+            VerticalRereader(reader).read(image, first, found)
+        } else {
+            first
+        }
         if (lines.isEmpty()) return emptyList()
-        return readingOrder(group(lines, findBubbles(image)))
+        return readingOrder(group(lines, found))
     }
 
     companion object {
