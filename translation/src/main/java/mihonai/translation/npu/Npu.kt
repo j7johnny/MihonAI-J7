@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -68,6 +69,28 @@ class Npu internal constructor(supported: Boolean, private val marker: File) {
     var isHung = false
         private set
 
+    /** 卡住時 NPU 相關的系統紀錄，讓使用者複製回報。 */
+    @Volatile
+    var log: String = ""
+        private set
+
+    /** 處理器的型號，診斷用。 */
+    val chip: String get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else Build.HARDWARE
+
+    private var owner: User? = null
+
+    /**
+     * 翻譯（GenieX）和文字辨識（QNN）在 NPU 上會放進同一個 32 位元的工作區，卻不知道對方佔了多少：
+     * 先載入文字辨識、再載入 2.8 GB 的翻譯模型，在手機上會等不到回應。所以先用到的那個獨佔，直到重新開啟 App。
+     */
+    @Synchronized
+    internal fun claim(user: User): Boolean {
+        if (owner == null) owner = user
+        return owner == user
+    }
+
+    internal enum class User { TRANSLATION, OCR }
+
     val isUsable: Boolean get() = when (state.value) {
         NpuState.Unsupported, is NpuState.Failed -> false
         else -> true
@@ -105,6 +128,7 @@ class Npu internal constructor(supported: Boolean, private val marker: File) {
 
     internal fun hang(step: String): NpuException {
         isHung = true
+        log = readLog()
         fail("no response: $step")
         return NpuException("NPU did not respond: $step")
     }
@@ -138,6 +162,24 @@ class Npu internal constructor(supported: Boolean, private val marker: File) {
     }
 
     private companion object {
+        private val LOG_TAGS =
+            Regex("ggml|geniex|llama|dspqueue|fastrpc|adsprpc|cdsp|qnn|MihonAI", RegexOption.IGNORE_CASE)
+        private const val LOG_LINES = 80
+
+        /** App 只讀得到自己的紀錄。 */
+        fun readLog(): String = try {
+            val process = ProcessBuilder("logcat", "-d", "-v", "time", "-t", "2000").redirectErrorStream(true).start()
+            process.inputStream.bufferedReader().useLines { lines ->
+                // 等不到回應時同一行會一直重複，只留第一次出現的
+                lines.filter(LOG_TAGS::containsMatchIn).distinctBy { it.drop(TIMESTAMP) }.toList()
+            }.takeLast(LOG_LINES).joinToString("\n")
+        } catch (e: IOException) {
+            e.toString()
+        }
+
+        /** 「月-日 時:分:秒.毫秒」的長度。 */
+        private const val TIMESTAMP = 18
+
         fun isSupported(context: Context): Boolean =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" &&

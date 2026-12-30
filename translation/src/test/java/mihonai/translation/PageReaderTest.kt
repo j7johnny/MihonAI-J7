@@ -3,10 +3,12 @@ package mihonai.translation
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.ints.shouldBeGreaterThanOrEqual
 import io.kotest.matchers.shouldBe
+import mihonai.translation.layout.Box
 import mihonai.translation.ocr.OcrLine
 import mihonai.translation.ocr.PageReader
 import mihonai.translation.ocr.TextBlock
 import mihonai.translation.ocr.TextBox
+import mihonai.translation.vision.Bubbles
 import org.junit.jupiter.api.Test
 
 class PageReaderTest {
@@ -36,7 +38,7 @@ class PageReaderTest {
         val again = box(101, 102, 140, 398)
         val other = box(200, 100, 240, 400)
 
-        PageReader.removeDuplicates(listOf(again, whole, other)).toSet() shouldBe setOf(whole, other)
+        PageReader.removeDuplicates(listOf(again, whole, other)) { it }.toSet() shouldBe setOf(whole, other)
     }
 
     @Test
@@ -60,5 +62,25 @@ class PageReaderTest {
 
         join("I am", "here") shouldBe "I am here"
         join("お前は", "誰だ") shouldBe "お前は誰だ"
+    }
+
+    @Test
+    fun `text is grouped by the bubble it is in`() {
+        fun column(text: String, left: Int, top: Int = 100, bottom: Int = 300) =
+            OcrLine(text, box(left, top, left + 30, bottom), 1f, true)
+        // 兩個靠得很近的對話框；右邊那個的兩段隔得比較遠
+        val lines = listOf(column("右一", 300), column("右二", 230), column("左一", 190), column("左二", 155))
+        val right = Box(215, 80, 345, 320)
+        val left = Box(140, 80, 225, 320)
+
+        val blocks = PageReader.group(lines, Bubbles(listOf(right, left), listOf(Box(225, 95, 335, 305))))
+
+        blocks.associate { it.text to it.bubble } shouldBe mapOf("右一右二" to right, "左一左二" to left)
+    }
+
+    @Test
+    fun `lines cut by a tile edge are left to the neighbouring tile`() {
+        val found = listOf(box(0, 0, 20, 100), box(0, 300, 20, 400))
+        PageReader.shifted(found, { it }, 1000, 200, 700) { _, moved -> moved }.map { it.top } shouldBe listOf(500f)
     }
 }

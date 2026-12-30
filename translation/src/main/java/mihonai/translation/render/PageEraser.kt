@@ -2,6 +2,7 @@ package mihonai.translation.render
 
 import mihonai.translation.layout.Box
 import mihonai.translation.ocr.Pixels
+import mihonai.translation.vision.Patch
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -21,71 +22,39 @@ internal object PageEraser {
     private const val DIFFUSION_STEPS = 48
     private const val EXPAND_RATIO = 0.12f
 
-    /**
-     * 直接改寫 [image]。素色背景填 [background] 並回傳 true；
-     * 背景是圖畫時，從文字框四周把顏色往內擴散補起來，回傳 false。
-     */
-    fun erase(image: Pixels, lines: List<List<Float>>, background: Int): Boolean {
-        val flat = isFlat(image, lines.map { bounds(it).clip(image.width, image.height) }, background)
+    /** 素色的背景：直接塗成 [background]。直接改寫 [image]。 */
+    fun paint(image: Pixels, lines: List<List<Float>>, background: Int) {
+        for (line in lines.map(::expand)) fill(image, line, bounds(line).clip(image.width, image.height), background)
+    }
+
+    /** 背景是圖畫：有補好的背景（[patches]）就貼上，沒有的話從四周把顏色往內擴散。直接改寫 [image]。 */
+    fun repair(image: Pixels, lines: List<List<Float>>, patches: List<Patch>) {
         for (line in lines.map(::expand)) {
             val region = bounds(line).clip(image.width, image.height)
             if (region.isEmpty) continue
-            if (flat) fill(image, line, region, background) else inpaint(image, line, region)
+            val patch = patches.firstOrNull { covers(it, region) }
+            if (patch == null) inpaint(image, line, region) else paste(image, line, region, patch)
         }
-        return flat
     }
 
-    /**
-     * 從原文的範圍往四邊擴張，只要新的一排幾乎都是底色就繼續，碰到對話框的框線就停。
-     * 中文常比日文短但排法不同，多一點空間字才不用縮小。[others] 是其他文字塊，不能佔用。
-     */
-    fun grow(image: Pixels, box: Box, background: Int, others: List<Box>): Box {
-        var area = box.clip(image.width, image.height)
-        if (area.isEmpty) return box
-        val limitX = max(8, box.width / 2)
-        val limitY = max(8, box.height / 3)
-        val open = BooleanArray(4) { true }
-        while (open.any { it }) {
-            for (side in 0..3) {
-                if (!open[side]) continue
-                val next = when (side) {
-                    0 -> area.copy(left = area.left - 1)
-                    1 -> area.copy(right = area.right + 1)
-                    2 -> area.copy(top = area.top - 1)
-                    else -> area.copy(bottom = area.bottom + 1)
-                }
-                val strip = when (side) {
-                    0 -> next.copy(right = area.left)
-                    1 -> next.copy(left = area.right)
-                    2 -> next.copy(bottom = area.top)
-                    else -> next.copy(top = area.bottom)
-                }
-                val allowed = next.left >= max(0, box.left - limitX) &&
-                    next.right <= min(image.width, box.right + limitX) &&
-                    next.top >= max(0, box.top - limitY) &&
-                    next.bottom <= min(image.height, box.bottom + limitY) &&
-                    others.none { it.intersects(strip) } &&
-                    ratio(image, strip, background) > 0.98f
-                if (allowed) area = next else open[side] = false
+    private fun covers(patch: Patch, region: Box) = region.left >= patch.left && region.top >= patch.top &&
+        region.right <= patch.left + patch.pixels.width && region.bottom <= patch.top + patch.pixels.height
+
+    private fun paste(image: Pixels, line: List<Float>, region: Box, patch: Patch) {
+        for (y in region.top until region.bottom) {
+            for (x in region.left until region.right) {
+                if (!inside(line, x + 0.5f, y + 0.5f)) continue
+                image.argb[y * image.width + x] =
+                    patch.pixels.argb[(y - patch.top) * patch.pixels.width + x - patch.left]
             }
         }
-        // 擴張到的地方緊貼框線，往回留一點空隙；但不能比原本的範圍小
-        val margin = max(2, min(box.width, box.height) / 20)
-        return Box(
-            min(box.left, area.left + margin),
-            min(box.top, area.top + margin),
-            max(box.right, area.right - margin),
-            max(box.bottom, area.bottom - margin),
-        ).clip(image.width, image.height)
     }
 
-    /** [box] 裡幾乎都是底色，沒有碰到對話框的框線（要在抹掉原文之後檢查）。 */
-    fun isClear(image: Pixels, box: Box, background: Int): Boolean {
-        val inside = box.clip(image.width, image.height)
-        return !inside.isEmpty && ratio(image, inside, background) > 0.995f
-    }
+    /** 原文周圍幾乎都是 [background]：可以直接塗掉。 */
+    fun isFlat(image: Pixels, lines: List<List<Float>>, background: Int): Boolean =
+        isFlatAround(image, lines.map { bounds(it).clip(image.width, image.height) }, background)
 
-    private fun isFlat(image: Pixels, regions: List<Box>, background: Int): Boolean {
+    private fun isFlatAround(image: Pixels, regions: List<Box>, background: Int): Boolean {
         var same = 0
         var total = 0
         for (region in regions) {
@@ -173,21 +142,13 @@ internal object PageEraser {
         }
     }
 
-    private fun ratio(image: Pixels, box: Box, color: Int): Float {
-        var same = 0
-        for (y in box.top until box.bottom) {
-            for (x in box.left until box.right) if (near(image.argb[y * image.width + x], color)) same++
-        }
-        return same.toFloat() / max(1, box.width * box.height)
-    }
-
-    private fun near(a: Int, b: Int): Boolean =
+    internal fun near(a: Int, b: Int): Boolean =
         abs(((a shr 16) and 0xFF) - ((b shr 16) and 0xFF)) <= TOLERANCE &&
             abs(((a shr 8) and 0xFF) - ((b shr 8) and 0xFF)) <= TOLERANCE &&
             abs((a and 0xFF) - (b and 0xFF)) <= TOLERANCE
 
     /** 偵測框有時會切到筆畫的末端，抹的時候往外多抹一點，才不會留下黑點。 */
-    private fun expand(q: List<Float>): List<Float> {
+    internal fun expand(q: List<Float>): List<Float> {
         val width = hypot(q[2] - q[0], q[3] - q[1])
         val height = hypot(q[6] - q[0], q[7] - q[1])
         val margin = min(width, height) * EXPAND_RATIO
@@ -208,7 +169,7 @@ internal object PageEraser {
         )
     }
 
-    private fun bounds(q: List<Float>) = Box(
+    internal fun bounds(q: List<Float>) = Box(
         floor(minOf(q[0], q[2], q[4], q[6])).toInt(),
         floor(minOf(q[1], q[3], q[5], q[7])).toInt(),
         ceil(maxOf(q[0], q[2], q[4], q[6])).toInt(),
@@ -216,7 +177,7 @@ internal object PageEraser {
     )
 
     /** 點在凸四邊形裡（四角順時針排列）。 */
-    private fun inside(q: List<Float>, x: Float, y: Float): Boolean {
+    internal fun inside(q: List<Float>, x: Float, y: Float): Boolean {
         for (i in 0..3) {
             val j = (i + 1) % 4
             val cross = (q[j * 2] - q[i * 2]) * (y - q[i * 2 + 1]) - (q[j * 2 + 1] - q[i * 2 + 1]) * (x - q[i * 2])

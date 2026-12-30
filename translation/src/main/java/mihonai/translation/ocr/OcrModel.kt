@@ -12,6 +12,16 @@ class Pixels(val width: Int, val height: Int, val argb: IntArray) {
     init {
         require(width > 0 && height > 0 && argb.size >= width * height) { "Bad image size: ${width}x$height" }
     }
+
+    /** 第 [top] 列到第 [bottom] 列（不含）；整張都要時不複製。 */
+    fun rows(top: Int, bottom: Int): Pixels =
+        if (top == 0 &&
+            bottom == height
+        ) {
+            this
+        } else {
+            Pixels(width, bottom - top, argb.copyOfRange(top * width, bottom * width))
+        }
 }
 
 /** 模型的輸出：[shape] 形狀的浮點數。 */
@@ -37,13 +47,17 @@ internal object OnnxRuntime {
 }
 
 /** 用 ONNX Runtime 在 CPU 上執行的模型。 */
-class OrtModel(file: File, threads: Int) : OcrModel {
+class OrtModel private constructor(threads: Int, open: OrtEnvironment.(OrtSession.SessionOptions) -> OrtSession) :
+    OcrModel {
+
+    constructor(file: File, threads: Int) : this(threads, { createSession(file.path, it) })
+    constructor(model: ByteArray, threads: Int) : this(threads, { createSession(model, it) })
 
     private val environment = OnnxRuntime.environment
     private val session = OrtSession.SessionOptions().use { options ->
         options.setIntraOpNumThreads(threads)
         options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        environment.createSession(file.path, options)
+        environment.open(options)
     }
     private val inputName = session.inputNames.first()
 

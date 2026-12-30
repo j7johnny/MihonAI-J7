@@ -27,6 +27,21 @@ class TranslationSettings(context: Context) {
     /** 可以的話用 NPU；不能用的手機會自動用 CPU。 */
     val useNpu: StateFlow<Boolean> = _useNpu.asStateFlow()
 
+    private val _detectBubbles = MutableStateFlow(preferences.getBoolean(KEY_BUBBLES, true))
+
+    /** 用模型找出對話框；關掉時照字的距離分段。 */
+    val detectBubbles: StateFlow<Boolean> = _detectBubbles.asStateFlow()
+
+    private val _repairBackground = MutableStateFlow(preferences.getBoolean(KEY_REPAIR, true))
+
+    /** 用模型補字後面的圖畫；關掉時只把四周的顏色往內擴散。 */
+    val repairBackground: StateFlow<Boolean> = _repairBackground.asStateFlow()
+
+    private val _peekButton = MutableStateFlow(preferences.getBoolean(KEY_PEEK, true))
+
+    /** 閱讀時一直顯示「看原文」的小按鈕；關掉時只在選單打開時出現。 */
+    val peekButton: StateFlow<Boolean> = _peekButton.asStateFlow()
+
     private val _translateDownloads = MutableStateFlow(preferences.getBoolean(KEY_DOWNLOADS, false))
 
     /** 章節下載完就自動翻好。 */
@@ -62,6 +77,21 @@ class TranslationSettings(context: Context) {
         preferences.edit().putBoolean(KEY_NPU, value).apply()
     }
 
+    fun setDetectBubbles(value: Boolean) {
+        _detectBubbles.value = value
+        preferences.edit().putBoolean(KEY_BUBBLES, value).apply()
+    }
+
+    fun setRepairBackground(value: Boolean) {
+        _repairBackground.value = value
+        preferences.edit().putBoolean(KEY_REPAIR, value).apply()
+    }
+
+    fun setPeekButton(value: Boolean) {
+        _peekButton.value = value
+        preferences.edit().putBoolean(KEY_PEEK, value).apply()
+    }
+
     fun setTranslateDownloads(value: Boolean) {
         _translateDownloads.value = value
         preferences.edit().putBoolean(KEY_DOWNLOADS, value).apply()
@@ -82,6 +112,9 @@ class TranslationSettings(context: Context) {
         const val KEY_MODEL = "model"
         const val KEY_OCR = "ocr"
         const val KEY_NPU = "npu"
+        const val KEY_BUBBLES = "detect_bubbles"
+        const val KEY_REPAIR = "repair_background"
+        const val KEY_PEEK = "peek_button"
         const val KEY_DOWNLOADS = "translate_downloads"
         const val KEY_CHARGING = "only_charging"
         const val KEY_AHEAD = "pages_ahead"

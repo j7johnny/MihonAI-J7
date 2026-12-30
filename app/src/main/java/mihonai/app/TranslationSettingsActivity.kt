@@ -1,22 +1,30 @@
 package mihonai.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -31,11 +39,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.getSystemService
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.util.view.setComposeContent
@@ -95,6 +105,9 @@ private fun TranslationSettings() {
     val useNpu by settings.useNpu.collectAsState()
     val npuState by engine.npu.state.collectAsState()
     val npuProblem by engine.npu.problem.collectAsState()
+    val detectBubbles by settings.detectBubbles.collectAsState()
+    val repairBackground by settings.repairBackground.collectAsState()
+    val peekButton by settings.peekButton.collectAsState()
     val pagesAhead by settings.pagesAhead.collectAsState()
     val translateDownloads by settings.translateDownloads.collectAsState()
     val onlyCharging by settings.onlyCharging.collectAsState()
@@ -142,30 +155,45 @@ private fun TranslationSettings() {
         is NpuState.Active -> stringResource(R.string.mihonai_npu_active, state.parts.joinToString("、"))
         is NpuState.Failed -> stringResource(R.string.mihonai_npu_failed, state.reason)
     }
+    // 卡住的原因已經寫在 npuSummary 裡，不用再寫一次
+    val problem = npuProblem.takeIf { npuState !is NpuState.Failed }
+        ?.let { stringResource(R.string.mihonai_npu_problem, it) }
+    val hasDiagnostics = npuState is NpuState.Failed || problem != null
     SwitchItem(
         R.string.mihonai_npu,
-        listOfNotNull(npuSummary, npuProblem?.let { stringResource(R.string.mihonai_npu_problem, it) })
+        listOfNotNull(npuSummary, problem, stringResource(R.string.mihonai_npu_tap).takeIf { hasDiagnostics })
             .joinToString("\n"),
         checked = useNpu && npuState != NpuState.Unsupported,
         enabled = npuState != NpuState.Unsupported,
+        modifier = if (hasDiagnostics) {
+            Modifier.clickable {
+                val text = "${Build.MODEL} / ${engine.npu.chip} / Android ${Build.VERSION.SDK_INT} / " +
+                    "${model.id}\n$npuState\n$npuProblem\n\n${engine.npu.log}"
+                context.getSystemService<ClipboardManager>()!!.setPrimaryClip(ClipData.newPlainText("NPU", text))
+                toast(R.string.mihonai_npu_copied)
+            }
+        } else {
+            Modifier
+        },
         onChange = settings::setUseNpu,
     )
 
     Header(R.string.mihonai_header_ocr)
-    for (spec in ModelCatalog.ocrs) {
-        ModelItem(spec, states[spec.id], engine.models, selected = ocr.id == spec.id) {
-            settings.setOcr(spec)
-            ReaderTranslation.onSettingsChanged()
-        }
+    ModelPicker(ModelCatalog.ocrs, ocr, states, engine.models) {
+        settings.setOcr(it)
+        ReaderTranslation.onSettingsChanged()
     }
 
     Header(R.string.mihonai_header_llm)
-    for (spec in ModelCatalog.llms) {
-        ModelItem(spec, states[spec.id], engine.models, selected = model.id == spec.id) {
-            settings.setModel(spec)
-            ReaderTranslation.onSettingsChanged()
-        }
+    ModelPicker(ModelCatalog.llms, model, states, engine.models) {
+        settings.setModel(it)
+        ReaderTranslation.onSettingsChanged()
     }
+    ListItem(
+        modifier = Modifier.clickable { context.startActivity(GlossaryActivity.newIntent(context)) },
+        headlineContent = { Text(stringResource(R.string.mihonai_names)) },
+        supportingContent = { Text(stringResource(R.string.mihonai_names_summary)) },
+    )
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -186,7 +214,25 @@ private fun TranslationSettings() {
         supportingContent = { Text(stringResource(R.string.mihonai_import_summary)) },
     )
 
+    Header(R.string.mihonai_header_page)
+    SwitchItem(
+        R.string.mihonai_bubbles,
+        stringResource(R.string.mihonai_bubbles_summary),
+        detectBubbles,
+        onChange = settings::setDetectBubbles,
+    )
+    SwitchItem(R.string.mihonai_repair, stringResource(R.string.mihonai_repair_summary), repairBackground) {
+        settings.setRepairBackground(it)
+        ReaderTranslation.onSettingsChanged()
+    }
+
     Header(R.string.mihonai_header_reading)
+    SwitchItem(
+        R.string.mihonai_peek_button,
+        stringResource(R.string.mihonai_peek_button_summary),
+        peekButton,
+        onChange = settings::setPeekButton,
+    )
     ListItem(
         headlineContent = { Text(stringResource(R.string.mihonai_ahead, pagesAhead)) },
         supportingContent = {
@@ -230,6 +276,40 @@ private fun Header(title: Int) {
     )
 }
 
+/** 平常只顯示選擇中的模型，點右邊的箭頭才列出全部。 */
+@Composable
+private fun <T : ModelSpec> ModelPicker(
+    specs: List<T>,
+    selected: T,
+    states: Map<String, ModelState>,
+    models: ModelManager,
+    onSelect: (T) -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val others = specs.filter { it.id != selected.id }
+    ModelItem(selected, states[selected.id], models, selected = true) { expanded = !expanded }
+    AnimatedVisibility(expanded) {
+        Column {
+            for (spec in others) {
+                ModelItem(spec, states[spec.id], models, selected = false) { onSelect(spec) }
+            }
+        }
+    }
+    TextButton(
+        onClick = { expanded = !expanded },
+        modifier = Modifier.padding(horizontal = 4.dp),
+    ) {
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = null)
+        Text(
+            if (expanded) {
+                stringResource(R.string.mihonai_collapse)
+            } else {
+                stringResource(R.string.mihonai_expand) + " (${others.size})"
+            },
+        )
+    }
+}
+
 @Composable
 private fun ModelItem(
     spec: ModelSpec,
@@ -247,8 +327,12 @@ private fun ModelItem(
         supportingContent = {
             Column {
                 Text(stringResource(spec.description))
-                val size = Formatter.formatShortFileSize(context, spec.totalSize)
-                Text(stringResource(R.string.mihonai_model_info, size, spec.license))
+                if (spec.files.isEmpty()) {
+                    Text(stringResource(R.string.mihonai_built_in, spec.license))
+                } else {
+                    val size = Formatter.formatShortFileSize(context, spec.totalSize)
+                    Text(stringResource(R.string.mihonai_model_info, size, spec.license))
+                }
                 when (state) {
                     is ModelState.Downloading -> LinearProgressIndicator(
                         progress = { state.bytes.toFloat() / state.total },
@@ -268,6 +352,7 @@ private fun ModelItem(
             }
         },
         trailingContent = {
+            if (spec.files.isEmpty()) return@ListItem
             when (state) {
                 ModelState.Installed -> TextButton(onClick = { confirmDelete = true }) {
                     Text(stringResource(R.string.mihonai_delete))
@@ -307,9 +392,11 @@ private fun SwitchItem(
     summary: String?,
     checked: Boolean,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     onChange: (Boolean) -> Unit,
 ) {
     ListItem(
+        modifier = modifier,
         headlineContent = { Text(stringResource(title)) },
         supportingContent = summary?.let { { Text(it) } },
         trailingContent = { Switch(checked = checked, onCheckedChange = onChange, enabled = enabled) },

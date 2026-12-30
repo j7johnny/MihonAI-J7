@@ -156,6 +156,14 @@ class NpuTest {
     }
 
     @Test
+    fun `translation and recognition never share the npu`() {
+        val npu = Npu(true, marker)
+        npu.claim(Npu.User.TRANSLATION) shouldBe true
+        npu.claim(Npu.User.OCR) shouldBe false
+        npu.claim(Npu.User.TRANSLATION) shouldBe true
+    }
+
+    @Test
     fun `big models are spread over several sessions`() {
         NpuPlan.devices(2_800_000_000) shouldBe listOf("npu")
         NpuPlan.devices(9_001_751_840) shouldBe listOf("HTP0,HTP1,HTP2,HTP3", "HTP0,HTP1,HTP2", "npu")

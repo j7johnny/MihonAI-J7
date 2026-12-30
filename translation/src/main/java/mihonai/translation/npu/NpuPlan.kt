@@ -26,8 +26,8 @@ internal object NpuPlan {
             .map { n -> (0 until n).joinToString(",") { "HTP$it" } } + "npu"
     }
 
-    /** 載入最久等多久：小模型正常 2～10 秒。 */
-    fun loadTimeout(bytes: Long): Long = 30_000L + (bytes - ONE_SESSION_BYTES).coerceAtLeast(0) / 1_000_000 * 20
+    /** 載入最久等多久：小模型正常 2～10 秒，剛下載完、手機在忙時會久一點。 */
+    fun loadTimeout(bytes: Long): Long = 60_000L + (bytes - ONE_SESSION_BYTES).coerceAtLeast(0) / 1_000_000 * 20
     fun firstTokenTimeout(bytes: Long): Long = if (isBig(bytes)) 60_000 else 15_000
     fun nextTokenTimeout(bytes: Long): Long = if (isBig(bytes)) 20_000 else 8_000
     fun microBatch(bytes: Long): Int = if (isBig(bytes)) 256 else 512

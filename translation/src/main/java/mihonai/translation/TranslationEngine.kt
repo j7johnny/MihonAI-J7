@@ -1,5 +1,6 @@
 package mihonai.translation
 
+import ai.onnxruntime.OrtException
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -14,11 +15,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import mihonai.translation.llm.CpuGenerator
 import mihonai.translation.llm.LocalLlm
+import mihonai.translation.llm.Term
 import mihonai.translation.llm.TranslatedLine
 import mihonai.translation.model.LlmSpec
 import mihonai.translation.model.ModelCatalog
 import mihonai.translation.model.ModelManager
 import mihonai.translation.model.OcrSpec
+import mihonai.translation.model.PaddleSpec
 import mihonai.translation.npu.GenieXGenerator
 import mihonai.translation.npu.Npu
 import mihonai.translation.npu.NpuException
@@ -26,15 +29,24 @@ import mihonai.translation.npu.NpuOcr
 import mihonai.translation.npu.NpuPlan
 import mihonai.translation.npu.NpuStuckException
 import mihonai.translation.npu.QnnCompiler
+import mihonai.translation.ocr.LineReader
+import mihonai.translation.ocr.MlKitReader
 import mihonai.translation.ocr.OrtModel
 import mihonai.translation.ocr.PaddleKeys
 import mihonai.translation.ocr.PaddleOcr
+import mihonai.translation.ocr.PaddleReader
 import mihonai.translation.ocr.PageReader
 import mihonai.translation.ocr.Pixels
 import mihonai.translation.render.PageRenderer
 import mihonai.translation.text.OpenCC
 import mihonai.translation.text.TaiwanTerms
+import mihonai.translation.vision.BubbleDetector
+import mihonai.translation.vision.Bubbles
+import mihonai.translation.vision.MiGan
+import mihonai.translation.vision.Patch
+import mihonai.translation.vision.PatchFile
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 
 /** 這支手機的記憶體不夠載入選擇的模型。 */
@@ -49,6 +61,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     val settings = TranslationSettings(context)
     val models = ModelManager(context, scope)
 
+    val glossaries = GlossaryStore(context)
+
     val npu = Npu(context)
 
     private val converter = OpenCC(context.assets)
@@ -56,6 +70,11 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     private val mutex = Mutex()
     private var reader: LoadedReader? = null
     private var llm: LoadedLlm? = null
+    private var bubbles: BubbleDetector? = null
+
+    /** 補背景在顯示圖片時也會用到，那時翻譯可能正在跑，所以另外排隊。 */
+    private val repairLock = Any()
+    private var inpainter: MiGan? = null
 
     /** 這次開 App 在 NPU 上失敗過的模型，直接用 CPU。 */
     private val npuRejected = HashSet<String>()
@@ -81,23 +100,34 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         return "${settings.model.value.id}$suffix-v$CACHE_VERSION"
     }
 
-    fun cached(key: String): PageTranslation? = try {
-        cacheFile(key).takeIf { it.exists() }?.let { json.decodeFromString<PageTranslation>(it.readText()) }
+    /** 翻好的結果。[manga] 的對照表改過、而且這一頁用得到的話，當作還沒翻。 */
+    fun cached(key: String, manga: Long?): PageTranslation? = try {
+        cacheFile(key).takeIf { it.exists() }
+            ?.let { json.decodeFromString<PageTranslation>(it.readText()) }
+            ?.takeIf { page -> page.terms == terms(manga, page.blocks.map { it.source }) }
     } catch (_: IllegalArgumentException) {
         null
     }
 
-    /** 翻譯一頁並存進快取。同一時間只翻一頁。[previous]：前一頁的結果，讓人名和語氣接得上。 */
+    private fun terms(manga: Long?, sources: List<String>): List<Term> =
+        manga?.let { glossaries.get(it).value.matching(sources) }.orEmpty()
+
+    /**
+     * 翻譯一頁並存進快取。同一時間只翻一頁。
+     * [manga]：用哪一部的人名對照表。[previous]：前一頁的結果，讓人名和語氣接得上。
+     */
     suspend fun translate(
         key: String,
         bitmap: Bitmap,
+        manga: Long? = null,
         previous: PageTranslation? = null,
     ): PageTranslation = mutex.withLock {
-        cached(key)?.let { return@withLock it }
+        cached(key, manga)?.let { return@withLock it }
         withContext(Dispatchers.Default) {
             val spec = settings.model.value
             val started = SystemClock.elapsedRealtime()
-            val blocks = pageReader().read(bitmap.toPixels())
+            val pixels = bitmap.toPixels()
+            val blocks = pageReader().read(pixels)
             val read = SystemClock.elapsedRealtime()
             val hasKana = blocks.any { block -> block.text.any(::isKana) }
             val wanted = if (spec.format.japaneseOnly && !hasKana) {
@@ -105,7 +135,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             } else {
                 blocks.filter { isWorthTranslating(it.text) }
             }
-            val targets = translate(spec, wanted.map { it.text }, previous)
+            val terms = terms(manga, wanted.map { it.text })
+            val targets = translate(spec, wanted.map { it.text }, previous, terms)
             Log.i(
                 TAG,
                 "${wanted.size} blocks: OCR ${read - started} ms, LLM ${SystemClock.elapsedRealtime() - read} ms",
@@ -113,36 +144,83 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             val translated = wanted.zip(targets) { block, target ->
                 TranslatedBlock(
                     source = block.text,
-                    target = TaiwanTerms.toTaiwan(converter.s2twp(target)),
+                    target = toTaiwan(target, terms),
                     raw = target,
                     box = block.box,
                     vertical = block.vertical,
                     lines = block.lines.map { line ->
                         List(8) { if (it % 2 == 0) line.box.xs[it / 2] else line.box.ys[it / 2] }
                     },
+                    bubble = block.bubble,
                 )
             }
-            PageTranslation(bitmap.width, bitmap.height, translated).also { save(key, it) }
+            // 先存好：補背景時被打斷，也不用重翻
+            val page = PageTranslation(bitmap.width, bitmap.height, translated, terms).also { save(key, it) }
+            if (manga != null) glossaries.observe(manga, wanted.map { it.text })
+            background(key, pixels, page)
+            page
         }
     }
 
-    private suspend fun translate(spec: LlmSpec, lines: List<String>, previous: PageTranslation?): List<String> {
+    /** 簡轉繁會把人名裡的字也換掉（里奈 → 裡奈），換回對照表寫的。 */
+    private fun toTaiwan(target: String, terms: List<Term>): String {
+        val converted = TaiwanTerms.toTaiwan(converter.s2twp(target))
+        return terms.fold(converted) { text, term ->
+            text.replace(TaiwanTerms.toTaiwan(converter.s2twp(term.target)), term.target)
+        }
+    }
+
+    private suspend fun translate(
+        spec: LlmSpec,
+        lines: List<String>,
+        previous: PageTranslation?,
+        terms: List<Term>,
+    ): List<String> {
         if (lines.isEmpty()) return emptyList()
         val history = previous?.blocks.orEmpty().map { TranslatedLine(it.source, it.raw) }
         return try {
-            llm(spec).translate(lines, history)
+            llm(spec).translate(lines, history, terms)
         } catch (e: NpuException) {
             // NPU 中途出錯：這個模型接下來都改用 CPU，這一頁重翻
             Log.w(TAG, "NPU failed, using CPU", e)
             npu.report("${spec.name}: ${e.message}")
             npuRejected += spec.id
             unloadLlm()
-            llm(spec).translate(lines, history)
+            llm(spec).translate(lines, history, terms)
         }
     }
 
-    fun render(bitmap: Bitmap, translation: PageTranslation): Bitmap =
-        renderer.render(bitmap.toPixels(), translation)
+    fun render(key: String, bitmap: Bitmap, translation: PageTranslation): Bitmap {
+        val pixels = bitmap.toPixels()
+        return renderer.render(pixels, translation, background(key, pixels, translation))
+    }
+
+    /** 補好的背景：沒有補過就現在補，並存起來。關掉這個功能、或模型出錯時是空的，會改用簡單的補法。 */
+    private fun background(key: String, pixels: Pixels, page: PageTranslation): List<Patch> {
+        if (!settings.repairBackground.value) return emptyList()
+        return synchronized(repairLock) {
+            val file = File(cacheDirectory, "$key.patches")
+            try {
+                PatchFile.read(file) ?: run {
+                    val started = SystemClock.elapsedRealtime()
+                    renderer.repair(pixels, page) { image, hole -> inpainter().fill(image, hole) }.also {
+                        PatchFile.write(file, it)
+                        Log.i(TAG, "${it.size} patches: ${SystemClock.elapsedRealtime() - started} ms")
+                    }
+                }
+            } catch (e: OrtException) {
+                Log.w(TAG, "Cannot repair the background", e)
+                emptyList()
+            } catch (e: IOException) {
+                Log.w(TAG, "Cannot save the background", e)
+                emptyList()
+            }
+        }
+    }
+
+    private fun inpainter() = inpainter ?: MiGan(asset("migan_fp16.onnx"), THREADS).also { inpainter = it }
+
+    private fun asset(name: String) = context.assets.open("vision/$name").use { it.readBytes() }
 
     fun clearCache() {
         cacheDirectory.listFiles()?.forEach { it.delete() }
@@ -153,6 +231,12 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         unloadLlm()
         // 文字辨識在 NPU 上時留著：佔的記憶體不多，而關閉 NPU 上的模型曾經讓 NPU 那一端中斷
         if (reader?.onNpu != true) unloadReader()
+        bubbles?.close()
+        bubbles = null
+        synchronized(repairLock) {
+            inpainter?.close()
+            inpainter = null
+        }
     }
 
     private fun unloadLlm() {
@@ -168,21 +252,39 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         reader = null
     }
 
-    private fun usesNpu(spec: LlmSpec) =
+    private fun wantsNpu(spec: LlmSpec) =
         settings.useNpu.value && npu.isUsable && spec.id !in npuRejected && NpuPlan.supportsFormat(spec.file.name)
+
+    private fun usesNpu(spec: LlmSpec) = wantsNpu(spec) && npu.claim(Npu.User.TRANSLATION)
 
     private fun pageReader(): PageReader {
         val spec = settings.ocr.value
-        // 大模型要佔滿 NPU 的工作區，再和文字辨識共用曾經讓 NPU 沒有回應：這時文字辨識用 CPU
-        val llmSpec = settings.model.value
-        val onNpu = settings.useNpu.value && npu.isUsable && !(usesNpu(llmSpec) && NpuPlan.isBig(llmSpec.file.size))
-        reader?.let { if (it.id == spec.id && it.onNpu == onNpu) return it.reader }
-        unloadReader()
-        return LoadedReader(spec, onNpu).also { reader = it }.reader
+        // 翻譯花的時間比文字辨識多得多，而兩個不能一起放上 NPU（見 Npu.claim）：翻譯模型能用就讓給它
+        val onNpu = settings.useNpu.value && npu.isUsable &&
+            spec.paddle != null && !NpuPlan.supportsFormat(settings.model.value.file.name) &&
+            npu.claim(Npu.User.OCR)
+        val loaded = reader?.takeIf { it.id == spec.id && it.onNpu == onNpu } ?: run {
+            unloadReader()
+            LoadedReader(spec, onNpu).also { reader = it }
+        }
+        return PageReader(loaded.reader, ::findBubbles)
+    }
+
+    private fun findBubbles(image: Pixels): Bubbles? {
+        if (!settings.detectBubbles.value) return null
+        return try {
+            val detector = bubbles
+                ?: BubbleDetector(OrtModel(asset("ascon-bubble-tiny-int8.onnx"), THREADS)).also { bubbles = it }
+            detector.detect(image)
+        } catch (e: OrtException) {
+            Log.w(TAG, "Cannot look for bubbles", e)
+            null
+        }
     }
 
     private fun llm(spec: LlmSpec): LocalLlm {
         val onNpu = usesNpu(spec)
+        if (!onNpu && wantsNpu(spec)) npu.report(context.getString(R.string.mihonai_npu_taken))
         llm?.let { if (it.id == spec.id && it.onNpu == onNpu) return it.llm }
         unloadLlm()
         val memory = ActivityManager.MemoryInfo()
@@ -221,41 +323,39 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     private inner class LoadedReader(spec: OcrSpec, val onNpu: Boolean) : AutoCloseable {
         val id = spec.id
-        private val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
-        private val detection = OrtModel(models.file(spec.detection), threads)
-        private val recognition = OrtModel(models.file(spec.recognition), threads)
-        private val npuOcr = if (onNpu) {
-            NpuOcr(
-                npu,
-                QnnCompiler(context),
-                File(context.filesDir, "ai-npu"),
-                spec.id,
-                models.file(spec.detection),
-                models.file(spec.recognition),
-                detection,
-                recognition,
-            )
-        } else {
-            null
-        }
-        val reader = PageReader(
-            PaddleOcr(
-                npuOcr?.detection ?: detection,
-                npuOcr?.recognition ?: recognition,
-                PaddleKeys.load(spec.keys.name, models.file(spec.keys).readText()),
-                spec.params,
-            ),
-        )
+        private val parts = ArrayList<AutoCloseable>()
+        val reader: LineReader = spec.paddle?.let { paddle(spec.id, it) } ?: keep(MlKitReader(context))
 
-        override fun close() {
-            npuOcr?.close()
-            detection.close()
-            recognition.close()
+        private fun <T : AutoCloseable> keep(part: T): T = part.also(parts::add)
+
+        private fun paddle(id: String, spec: PaddleSpec): LineReader {
+            val detection = keep(OrtModel(models.file(spec.detection), THREADS))
+            val recognition = keep(OrtModel(models.file(spec.recognition), THREADS))
+            val npuOcr = if (onNpu) {
+                val directory = File(context.filesDir, "ai-npu")
+                val files = models.file(spec.detection) to models.file(spec.recognition)
+                NpuOcr(npu, QnnCompiler(context), directory, id, files.first, files.second, detection, recognition)
+            } else {
+                null
+            }
+            npuOcr?.let(::keep)
+            return PaddleReader(
+                PaddleOcr(
+                    npuOcr?.detection ?: detection,
+                    npuOcr?.recognition ?: recognition,
+                    PaddleKeys.load(spec.keys.name, models.file(spec.keys).readText()),
+                    spec.params,
+                ),
+            )
         }
+
+        // 後開的先關
+        override fun close() = parts.asReversed().forEach { it.close() }
     }
 
     companion object {
         private const val TAG = "MihonAI"
+        private val THREADS = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
         private const val SPARE_MEMORY = 700_000_000L
 
         /** 辨識、分段或提示的做法改變、舊結果不該再用時加一。 */

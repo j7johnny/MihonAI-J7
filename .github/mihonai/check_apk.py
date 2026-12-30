@@ -11,16 +11,32 @@ REQUIRED = {
         libonnxruntime.so libonnxruntime4j_jni.so
         libnpu_jni.so libgeniex.so libgeniex_plugin_llama_cpp.so libgeniex_plugin_qairt.so libggml-hexagon.so
         libggml-htp-v79.so libQnnHtp.so libQnnHtpPrepare.so libQnnHtpV79Stub.so libQnnHtpV79Skel.so
-        libQnnSystem.so libQnnHtpNetRunExtensions.so""".split(),
+        libQnnSystem.so libQnnHtpNetRunExtensions.so libmlkit_google_ocr_pipeline.so""".split(),
     "x86_64": """libmihonai-llm.so libpllama.so libpggml-base.so libpggml-cpu-haswell.so
-        libonnxruntime.so libonnxruntime4j_jni.so""".split(),
+        libonnxruntime.so libonnxruntime4j_jni.so libmlkit_google_ocr_pipeline.so""".split(),
 }
 # Android 系統提供的
 SYSTEM = """libandroid.so libc.so libdl.so libm.so liblog.so libz.so libEGL.so libGLESv2.so libGLESv3.so
     libjnigraphics.so libOpenSLES.so libaaudio.so libmediandk.so libvulkan.so libnativewindow.so
     libOpenCL.so libcdsprpc.so libadsprpc.so""".split()
 HEXAGON = 164  # 在 NPU 上跑的程式，相依的是 NPU 那邊的函式庫
-FORBIDDEN = [b"ai/onnxruntime/telemetry", b"ai.onnxruntime.TelemetryInitializer", b"onnxruntime/TelemetryInitializer"]
+FORBIDDEN = [
+    b"ai/onnxruntime/telemetry",
+    b"ai.onnxruntime.TelemetryInitializer",
+    b"onnxruntime/TelemetryInitializer",
+    # ML Kit 回傳使用統計的程式和元件
+    b"datatransport/cct/CctBackendFactory",
+    b"datatransport.cct.CctBackendFactory",
+    b"datatransport/cct/CctTransportBackend",
+]
+# 只有寫在 manifest 裡才會被啟動
+FORBIDDEN_COMPONENTS = [
+    b"TransportBackendDiscovery",
+    b"JobInfoSchedulerService",
+    b"AlarmManagerSchedulerBroadcastReceiver",
+    b"MlKitInitProvider",
+]
+ASSETS = ["assets/vision/ascon-bubble-tiny-int8.onnx", "assets/vision/migan_fp16.onnx"]
 
 
 def needed(b):
@@ -51,9 +67,11 @@ for path in sys.argv[1:]:
         for name in names:
             if name.endswith(".dex") or name == "AndroidManifest.xml":
                 data = apk.read(name)
-                for word in FORBIDDEN:
+                components = FORBIDDEN_COMPONENTS if name == "AndroidManifest.xml" else []
+                for word in FORBIDDEN + components:
                     if word in data or word.decode().encode("utf-16-le") in data:
                         errors.append(f"{path}: {name} 裡有 {word.decode()}")
+        errors += [f"{path}: 少了 {n}" for n in ASSETS if n not in names]
         for abi, required in REQUIRED.items():
             libs = {n.rsplit("/", 1)[1]: n for n in names if n.startswith(f"lib/{abi}/")}
             if not libs:

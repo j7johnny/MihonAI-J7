@@ -6,6 +6,7 @@ import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.runBlocking
 import mihonai.translation.llm.LocalLlm
 import mihonai.translation.llm.PromptFormat
+import mihonai.translation.llm.Term
 import mihonai.translation.llm.TextGenerator
 import mihonai.translation.llm.TranslatedLine
 import mihonai.translation.model.ModelCatalog
@@ -54,9 +55,11 @@ class ModelLabTest {
         }
         val result = File(directory, "result.md")
         result.writeText("### ${spec.name}\n\n| 原文 | 譯文 |\n|---|---|\n")
+        // 模型自己不會這樣翻，出現了就是對照表有用
+        val terms = listOf(Term("健太", "阿健"))
         var previous = emptyList<TranslatedLine>()
         val targets = pages.flatMap { page ->
-            val lines = LocalLlm(generator, spec.format).translate(page, previous)
+            val lines = LocalLlm(generator, spec.format).translate(page, previous, terms)
             previous = page.zip(lines, ::TranslatedLine)
             previous.forEach { result.appendText("| ${it.source} | ${it.target.replace("|", "\\|")} |\n") }
             lines
@@ -65,6 +68,7 @@ class ModelLabTest {
 
         targets.size shouldBe pages.sumOf { it.size }
         targets shouldNotContain ""
+        targets.any { "阿健" in it } shouldBe true
         // 沒有照抄日文
         targets.count { line -> line.none { it in 'ぁ'..'ん' } } / targets.size.toDouble() shouldBeGreaterThan 0.8
     }

@@ -1,0 +1,46 @@
+# 需要新的安裝檔時手動執行：Actions → 「MihonAI 打包」 → Run workflow。
+# 用固定簽章（repo 的 Actions secrets）建置，APK 直接放在 Releases，手機上不用解壓縮就能安裝。
+name: MihonAI 打包
+
+on:
+  workflow_dispatch:
+    inputs:
+      public:
+        description: 公開發佈（不勾的話是草稿，只有自己登入後看得到）
+        type: boolean
+        default: false
+      notes:
+        description: 這一版的說明（可以不填）
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/mihonai.yml
+    secrets: inherit
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mihonai-arm64-v8a
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTES: ${{ inputs.notes }}
+          DRAFT: ${{ !inputs.public }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          name="$VERSION-ai.$GITHUB_RUN_NUMBER"
+          mv app-arm64-v8a-release.apk "MihonAI-$name-arm64-v8a.apk"
+          gh release create "ai-$name" "MihonAI-$name-arm64-v8a.apk" \
+            --target "$GITHUB_SHA" --title "MihonAI $name" --notes "$NOTES" --draft="$DRAFT"
+          echo "已建立 MihonAI $name：$GITHUB_SERVER_URL/$GH_REPO/releases" >> "$GITHUB_STEP_SUMMARY"

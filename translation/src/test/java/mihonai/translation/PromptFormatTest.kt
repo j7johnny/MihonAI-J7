@@ -8,6 +8,7 @@ import io.kotest.matchers.string.shouldNotContain
 import kotlinx.coroutines.runBlocking
 import mihonai.translation.llm.LocalLlm
 import mihonai.translation.llm.PromptFormat
+import mihonai.translation.llm.Term
 import mihonai.translation.llm.TextGenerator
 import mihonai.translation.llm.TranslatedLine
 import org.junit.jupiter.api.Test
@@ -81,5 +82,16 @@ class PromptFormatTest {
 
         LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("一", "二")) shouldBe listOf("第 1 句", "第 2 句")
         prompts.size shouldBe 3
+    }
+
+    @Test
+    fun `names in the glossary reach every model`() {
+        val terms = listOf(Term("美咲", "美咲子"), Term("健太", "阿健"))
+        for (format in PromptFormat.entries) {
+            val prompt = format.prompt(listOf("行くぞ、美咲！"), emptyList(), terms)
+            prompt shouldContain "美咲子"
+            // 這一頁沒有出現的名字不用放
+            prompt shouldNotContain "阿健"
+        }
     }
 }

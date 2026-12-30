@@ -22,13 +22,18 @@ data class OcrSpec(
     override val name: String,
     override val license: String,
     @StringRes override val description: Int,
+    /** PP-OCR 的檔案；null 是包在 App 裡、不用下載的 ML Kit。 */
+    val paddle: PaddleSpec?,
+) : ModelSpec {
+    override val files get() = paddle?.run { listOf(detection, recognition, keys) }.orEmpty()
+}
+
+class PaddleSpec(
     val detection: ModelFile,
     val recognition: ModelFile,
     val keys: ModelFile,
     val params: PaddleParams,
-) : ModelSpec {
-    override val files get() = listOf(detection, recognition, keys)
-}
+)
 
 data class LlmSpec(
     override val id: String,
@@ -45,7 +50,7 @@ data class LlmSpec(
 
 /**
  * 可以下載的模型：jp-translator 裡所有和「看圖翻譯」有關、而且能完全在地端執行的都在這裡。
- * 沒有放的：語音辨識（用不到）、雲端服務，以及 Google ML Kit 的文字辨識（它的 SDK 會把使用統計傳給 Google）。
+ * 沒有放的：語音辨識（用不到）和雲端服務。
  */
 object ModelCatalog {
 
@@ -63,31 +68,33 @@ object ModelCatalog {
         name = "PP-OCRv6 Manga",
         license = "Apache-2.0",
         description = R.string.mihonai_model_ocr_manga,
-        detection = file(
-            MANGA,
-            MANGA_COMMIT,
-            "det/manga_det.onnx",
-            1_816_958,
-            "97c434ae8deaad83513fb132b605d5085a3af8ffac2cb15e2aa096815c206172",
-            "manga_det.onnx",
+        paddle = PaddleSpec(
+            detection = file(
+                MANGA,
+                MANGA_COMMIT,
+                "det/manga_det.onnx",
+                1_816_958,
+                "97c434ae8deaad83513fb132b605d5085a3af8ffac2cb15e2aa096815c206172",
+                "manga_det.onnx",
+            ),
+            recognition = file(
+                MANGA,
+                MANGA_COMMIT,
+                "rec/manga_rec.onnx",
+                21_334_702,
+                "5288bd221a9a047c6b7d1ff56bb98de8c875fb613df98ebe8754946448bda540",
+                "manga_rec.onnx",
+            ),
+            keys = file(
+                MANGA,
+                MANGA_COMMIT,
+                "ppocrv6_dict.txt",
+                76_327,
+                "4f0f8971ecb95e3a4d278985d6eaac154413e81fda0b4c941db17389580e9e9b",
+                "ppocrv6_dict.txt",
+            ),
+            params = PaddleParams.MANGA,
         ),
-        recognition = file(
-            MANGA,
-            MANGA_COMMIT,
-            "rec/manga_rec.onnx",
-            21_334_702,
-            "5288bd221a9a047c6b7d1ff56bb98de8c875fb613df98ebe8754946448bda540",
-            "manga_rec.onnx",
-        ),
-        keys = file(
-            MANGA,
-            MANGA_COMMIT,
-            "ppocrv6_dict.txt",
-            76_327,
-            "4f0f8971ecb95e3a4d278985d6eaac154413e81fda0b4c941db17389580e9e9b",
-            "ppocrv6_dict.txt",
-        ),
-        params = PaddleParams.MANGA,
     )
 
     val smallOcr = OcrSpec(
@@ -95,34 +102,44 @@ object ModelCatalog {
         name = "PP-OCRv6 small",
         license = "Apache-2.0",
         description = R.string.mihonai_model_ocr_small,
-        detection = file(
-            "PaddlePaddle/PP-OCRv6_small_det_onnx",
-            "28fe5895c24fd108c19eb3e8479f4ab385fbfc62",
-            "inference.onnx",
-            9_880_512,
-            "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e",
-            "ppocrv6_small_det.onnx",
+        paddle = PaddleSpec(
+            detection = file(
+                "PaddlePaddle/PP-OCRv6_small_det_onnx",
+                "28fe5895c24fd108c19eb3e8479f4ab385fbfc62",
+                "inference.onnx",
+                9_880_512,
+                "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e",
+                "ppocrv6_small_det.onnx",
+            ),
+            recognition = file(
+                "PaddlePaddle/PP-OCRv6_small_rec_onnx",
+                "b8f84f0b80c529de40b4fbb3544b84fa7233a513",
+                "inference.onnx",
+                21_159_378,
+                "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634",
+                "ppocrv6_small_rec.onnx",
+            ),
+            keys = file(
+                "PaddlePaddle/PP-OCRv6_small_rec_onnx",
+                "b8f84f0b80c529de40b4fbb3544b84fa7233a513",
+                "inference.yml",
+                150_579,
+                "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1",
+                "ppocrv6_small_rec.yml",
+            ),
+            params = PaddleParams.STOCK,
         ),
-        recognition = file(
-            "PaddlePaddle/PP-OCRv6_small_rec_onnx",
-            "b8f84f0b80c529de40b4fbb3544b84fa7233a513",
-            "inference.onnx",
-            21_159_378,
-            "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634",
-            "ppocrv6_small_rec.onnx",
-        ),
-        keys = file(
-            "PaddlePaddle/PP-OCRv6_small_rec_onnx",
-            "b8f84f0b80c529de40b4fbb3544b84fa7233a513",
-            "inference.yml",
-            150_579,
-            "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1",
-            "ppocrv6_small_rec.yml",
-        ),
-        params = PaddleParams.STOCK,
     )
 
-    val ocrs = listOf(mangaOcr, smallOcr)
+    val mlKitOcr = OcrSpec(
+        id = "ml-kit",
+        name = "Google ML Kit",
+        license = "ML Kit Terms",
+        description = R.string.mihonai_model_ocr_mlkit,
+        paddle = null,
+    )
+
+    val ocrs = listOf(mangaOcr, smallOcr, mlKitOcr)
 
     private val galTransl = LlmSpec(
         id = "galtransl-v4-4b",

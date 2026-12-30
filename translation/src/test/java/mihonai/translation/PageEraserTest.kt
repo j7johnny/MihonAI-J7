@@ -1,11 +1,11 @@
 package mihonai.translation
 
-import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.ints.shouldBeInRange
 import io.kotest.matchers.shouldBe
 import mihonai.translation.layout.Box
 import mihonai.translation.ocr.Pixels
 import mihonai.translation.render.PageEraser
+import mihonai.translation.vision.Patch
 import org.junit.jupiter.api.Test
 
 class PageEraserTest {
@@ -25,7 +25,8 @@ class PageEraserTest {
         val page = image(100, 120) { x, y -> if (x in 45..54 && y in 28..84) black else white }
 
         // 筆畫超出偵測框兩個像素，也要抹乾淨
-        PageEraser.erase(page, listOf(quad(line)), white) shouldBe true
+        PageEraser.isFlat(page, listOf(quad(line)), white) shouldBe true
+        PageEraser.paint(page, listOf(quad(line)), white)
         page.argb.all { it == white } shouldBe true
     }
 
@@ -36,24 +37,20 @@ class PageEraserTest {
         val line = Box(40, 30, 60, 90)
         val page = image(120, 120) { x, y -> if (x in 45..54 && y in 35..84) black else gray(x) }
 
-        PageEraser.erase(page, listOf(quad(line)), gray(5)) shouldBe false
+        PageEraser.isFlat(page, listOf(quad(line)), gray(5)) shouldBe false
+        PageEraser.repair(page, listOf(quad(line)), emptyList())
         (page.argb[60 * 120 + 50] and 0xFF).shouldBeInRange(85..115)
         page.argb[10 * 120 + 10] shouldBe gray(10)
     }
 
     @Test
-    fun `text area grows inside the bubble but not across its outline or into other text`() {
-        val border = Box(20, 20, 180, 180)
-        val page = image(200, 200) { x, y ->
-            val inside = x in border.left + 2 until border.right - 2 && y in border.top + 2 until border.bottom - 2
-            val outside = x < border.left || x >= border.right || y < border.top || y >= border.bottom
-            if (inside || outside) white else black
-        }
-        val text = Box(60, 60, 140, 140)
-        val area = PageEraser.grow(page, text, white, listOf(Box(145, 60, 170, 140)))
+    fun `repaired artwork is pasted only where the text was`() {
+        val red = 0xFFFF0000.toInt()
+        val page = image(120, 120) { _, _ -> white }
+        val patch = Patch(20, 10, image(80, 100) { _, _ -> red })
 
-        area.left.shouldBeInRange(22..30)
-        area.right.shouldBeInRange(140..145)
-        area.width shouldBeGreaterThan text.width
+        PageEraser.repair(page, listOf(quad(Box(40, 30, 60, 90))), listOf(patch))
+        page.argb[60 * 120 + 50] shouldBe red
+        page.argb[60 * 120 + 30] shouldBe white
     }
 }

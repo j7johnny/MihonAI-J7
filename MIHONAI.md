@@ -13,6 +13,11 @@
 **先翻好整話**：在同一個設定頁打開「翻譯已下載的章節」，選漫畫或章節就會在背景翻好；也可以打開「下載完自動翻譯」。
 中途關掉 App 會從沒翻完的那一頁接著做，手機過熱時會自己暫停。
 
+**看原文**：顯示譯文時，點右下角的「原」暫時換回原圖，再點一下或翻頁就回到譯文，不用重翻。不想要這顆按鈕可以在設定關掉，選單裡仍然有。
+
+**人名對照表**：每部漫畫一份，在閱讀器的選單按「人名」，或從設定頁進去，可以新增、修改、刪除。翻譯時看到「○○さん」「○○くん」
+這類稱呼會列成建議，點一下就能加入。修改後，只有出現那些名字的頁會重新翻譯。
+
 App 的套件名稱是 `app.mihon.ai`，可以和 Mihon 並存。要搬資料，用 Mihon 的「建立備份」再到這裡還原。
 
 ## 模型
@@ -23,6 +28,7 @@ App 的套件名稱是 `app.mihon.ai`，可以和 Mihon 並存。要搬資料，
 |---|---|---|
 | **PP-OCRv6 Manga**（預設） | 23 MB | Apache-2.0 |
 | PP-OCRv6 small | 31 MB | Apache-2.0 |
+| Google ML Kit（橫排準，直排較弱） | 內建，不用下載 | ML Kit Terms |
 
 | 翻譯模型 | 大小 | 記憶體 | 授權 | NPU |
 |---|---|---|---|---|
@@ -40,7 +46,17 @@ App 的套件名稱是 `app.mihon.ai`，可以和 Mihon 並存。要搬資料，
 | Sakura 14B v2.0 beta1（只會日翻中） | 8.2 GB | 16 GB | CC BY-NC-SA 4.0，**限非商業用途** | 不行 |
 | Sakura 14B v2.0 beta1 NPU（只會日翻中） | 9.0 GB | 16 GB | CC BY-NC-SA 4.0，**限非商業用途** | 分區 |
 
-沒有放進來的：語音辨識（用不到）、雲端服務、Google ML Kit 文字辨識（它的 SDK 會把使用統計傳給 Google）。
+沒有放進來的：語音辨識（用不到）、雲端服務。
+
+另外有兩個小模型包在 App 裡，可以在設定頁各自關掉：
+
+| 用途 | 模型 | 大小 | 授權 | 關掉時 |
+|---|---|---|---|---|
+| 找出對話框 | [ascon-bubble](https://huggingface.co/drmzero/ascon-bubble)（YOLOX-tiny） | 6 MB | Apache-2.0 | 照字的距離分段 |
+| 修補字後面的圖畫 | [MI-GAN](https://github.com/Picsart-AI-Research/MI-GAN) | 14 MB | MIT | 把四周的顏色往內擴散 |
+
+對話框的形狀是從原文的位置往外找相連的底色得到的（`BubbleShape`），直排的字再照形狀排（`BubbleText`）。
+這部分是自己寫的，只參考了「先找對話框、再照輪廓排字」這個概念。
 
 改了提示格式或換模型檔之後，到 GitHub 的 Actions 手動執行「MihonAI models」，會用真正的模型檔各翻一頁確認。
 
@@ -49,10 +65,12 @@ App 的套件名稱是 `app.mihon.ai`，可以和 Mihon 並存。要搬資料，
 Snapdragon 手機預設用 NPU，其他手機自動用 CPU；設定頁會顯示目前用的是哪個，也可以關掉。
 
 - 翻譯：Qualcomm GenieX 內附的 llama.cpp（Hexagon 後端），模型檔和 CPU 用的是同一個。
-- 文字辨識：ONNX Runtime 的 QNN 版。只打包 Hexagon V79（Snapdragon 8 Elite）的函式庫，其他世代會用 CPU。
-  第一次遇到新的頁面大小時要在手機上編譯，編好存起來。
+- **翻譯和文字辨識不能同時放上 NPU**：兩邊在 NPU 上共用一個 32 位元的工作區，卻不知道對方佔了多少。
+  實機上先載入文字辨識、再載入 GalTransl 4B，會等不到回應（jp-translator 也發生過）。所以翻譯優先，文字辨識用 CPU；
+  只有選了不能上 NPU 的翻譯模型時，文字辨識才用 NPU（ONNX Runtime 的 QNN 版，只打包 Snapdragon 8 Elite 的 Hexagon V79）。
 - NPU 出錯或沒有回應時改用 CPU，重新開啟 App 後再試。App 在 NPU 執行中被系統關掉的話，下一次開啟只用 CPU。
-- 超過 3 GB 的模型要分成幾個工作區，這時文字辨識改用 CPU，避免兩邊搶 NPU。
+- 超過 3 GB 的模型要分成幾個工作區。
+- 出問題時，在設定頁點一下「使用 NPU」就能複製診斷資訊。
 
 ONNX Runtime 1.29.0 和 GenieX 0.12.0 這一組在 jp-translator 上實機驗證過；要升級版本，請在手機上重新測試。
 
@@ -62,6 +80,8 @@ ONNX Runtime 1.29.0 和 GenieX 0.12.0 這一組在 jp-translator 上實機驗證
 - 翻譯模組唯一會連網的是下載模型檔，而且只在按下「下載」時發生。也可以自己把檔案放進手機，用「從檔案匯入模型」。
 - 官方的 ONNX Runtime AAR 會在 App 啟動時載入，並把使用統計傳給 Microsoft。這裡不直接使用那個 AAR：
   `translation/build.gradle.kts` 只取出需要的部分，剔除負責連網的類別，另外再設定 `ORT_DISABLE_TELEMETRY`。
+- ML Kit 原本會把使用統計傳給 Google。`translation/src/main/AndroidManifest.xml` 拿掉了負責這件事的元件，
+  沒有它們，統計不會儲存也不會傳送；辨識本身不需要網路，也不需要 Google Play 服務。
 - `LocalOnlyTest` 檢查翻譯模組自己的原始碼，`.github/mihonai/check_apk.py` 檢查建好的 APK；出現其他連網程式就讓建置失敗。
 - 建置時不加 `-Pdist`，不包含上游的 Firebase 統計和更新檢查。
 
@@ -71,17 +91,17 @@ ONNX Runtime 1.29.0 和 GenieX 0.12.0 這一組在 jp-translator 上實機驗證
 |---|---|
 | `translation/` | 獨立模組：辨識、翻譯、NPU、抹字與排版、模型管理。不依賴 Mihon 的程式 |
 | `app/src/main/java/mihonai/` | 和 Mihon 的接合：閱讀器的翻譯流程、按鈕、設定頁、已下載章節的預先翻譯 |
-| `.github/workflows/mihonai.yml` | 測試與建置 APK |
+| `.github/workflows/mihonai.yml`、`mihonai-release.yml` | 測試與建置 APK；需要時手動打包到 Releases |
 
 上游檔案只改了這些，更新時只需要留意它們：
 
 | 檔案 | 修改 |
 |---|---|
 | `ui/reader/model/ReaderPage.kt` | `stream` 的 getter 經過 `ReaderTranslation.wrap`。所有檢視器都從這裡拿圖，所以不必改檢視器 |
-| `ui/reader/ReaderActivity.kt` | `AppBars()` 開頭加一行 `ReaderTranslationOverlay(…)` |
+| `ui/reader/ReaderActivity.kt` | `AppBars()` 開頭加一行 `ReaderTranslationOverlay(state)` |
 | `SettingsReaderScreen.kt` | 加一個進入設定頁的項目 |
 | `App.kt` | 啟動時加一行 `ChapterTranslation.start(…)` |
-| `AndroidManifest.xml` | 登錄兩個設定頁 |
+| `AndroidManifest.xml` | 登錄三個設定頁 |
 | `app/build.gradle.kts`、`settings.gradle.kts` | 套件名稱、加入 `:translation`、安裝時解壓原生函式庫（NPU 需要） |
 | `strings.xml`（base）、`ic_launcher_background.xml` | App 名稱、圖示底色 |
 
@@ -104,7 +124,10 @@ git push -u origin mihon-ai-0.22.0
 
 ## 建置
 
-推送到 `mihon-ai` 開頭的分支就會建置，APK 在該次執行頁面最下方的 Artifacts。
+**要安裝檔時**：GitHub 的 Actions → 左邊「MihonAI 打包」→ Run workflow。約 20 分鐘後，簽好章的 APK 會出現在 Releases，
+手機登入 GitHub 就能直接下載安裝。沒勾「公開發佈」的是草稿，只有自己看得到。
+
+推送到 `mihon-ai` 開頭的分支也會自動測試和建置，APK 在該次執行頁面最下方的 Artifacts（要解壓縮）。
 要在自己的電腦建置，需要 JDK 21 和 Android SDK（NDK 29.0.14206865、CMake 3.31.6）：`./gradlew assembleRelease`。
 Windows 上如果路徑含中文，加上 `-Pandroid.overridePathCheck=true`，或把專案放到純英文路徑。
 

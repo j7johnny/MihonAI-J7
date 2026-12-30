@@ -124,6 +124,10 @@
             android:exported="false" />
 
         <activity
+            android:name="mihonai.app.GlossaryActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".crash.CrashActivity"
             android:exported="false"
             android:process=":error_handler" />

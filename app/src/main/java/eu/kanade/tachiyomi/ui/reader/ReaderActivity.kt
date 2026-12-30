@@ -449,7 +449,7 @@ class ReaderActivity : BaseActivity() {
 
     @Composable
     fun AppBars(state: ReaderViewModel.State) {
-        ReaderTranslationOverlay(state.menuVisible, state.currentChapter?.pages, state.currentPage)
+        ReaderTranslationOverlay(state)
 
         val isHttpSource = state.source is HttpSource
 

@@ -3,6 +3,7 @@ package mihonai.app
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
@@ -59,6 +61,19 @@ object ReaderTranslation {
 
     /** 檢視器目前拿到的是不是譯文版。 */
     private val shown: MutableMap<ReaderPage, Boolean> = Collections.synchronizedMap(WeakHashMap())
+
+    /** [shown] 每次改變就加一，讓畫面知道要重看 [canPeek]。 */
+    private val _shownChanges = MutableStateFlow(0)
+    val shownChanges: StateFlow<Int> = _shownChanges.asStateFlow()
+
+    /** 暫時改看原文的頁。 */
+    private val _peeking = MutableStateFlow<Set<ReaderPage>>(emptySet())
+    val peeking: StateFlow<Set<ReaderPage>> = _peeking.asStateFlow()
+
+    /** 剛畫好的幾頁：看完原文回來時不用重畫。 */
+    private val drawn = object : LruCache<String, Pair<PageTranslation, ByteArray>>(DRAWN_BYTES) {
+        override fun sizeOf(key: String, value: Pair<PageTranslation, ByteArray>) = value.second.size
+    }
     private val finished: MutableSet<ReaderPage> =
         Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
     private val failed: MutableSet<ReaderPage> =
@@ -88,18 +103,58 @@ object ReaderTranslation {
         val original: () -> InputStream,
     ) : () -> InputStream {
         override fun invoke(): InputStream {
-            shown[page] = false
-            if (!engine.settings.enabled.value) return original()
+            setShown(page, false)
+            if (!engine.settings.enabled.value || page.base in _peeking.value) return original()
             val bytes = original().use { it.readBytes() }
             val translated = try {
-                engine.cached(engine.key(bytes))?.let { draw(bytes, it) }
+                val key = engine.key(bytes)
+                engine.cached(key, page.mangaId)?.let { draw(key, bytes, it) }
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR, e)
                 null
             }
-            if (translated != null) shown[page] = true
+            if (translated != null) setShown(page, true)
             return (translated ?: bytes).inputStream()
         }
+    }
+
+    /** 跨頁拆成兩半時，後半頁算在原本那一頁。 */
+    private val ReaderPage.base: ReaderPage get() = (this as? InsertPage)?.parent ?: this
+
+    private val ReaderPage.mangaId: Long?
+        get() = try {
+            chapter.chapter.manga_id
+        } catch (_: UninitializedPropertyAccessException) {
+            null
+        }
+
+    private fun setShown(page: ReaderPage, translated: Boolean) {
+        if (shown.put(page, translated) != translated) _shownChanges.update { it + 1 }
+    }
+
+    private fun isShown(page: ReaderPage) = synchronized(shown) { shown.any { it.value && it.key.base === page } }
+
+    /** [page] 現在顯示的是譯文，或正在暫時看原文。 */
+    fun canPeek(page: ReaderPage) = page in _peeking.value || isShown(page)
+
+    /** 暫時把 [pages] 換回原圖。不影響翻譯的開關，也不用重翻。 */
+    fun peek(pages: Collection<ReaderPage>) {
+        val targets = pages.filter(::isShown).toSet()
+        if (targets.isEmpty()) return
+        _peeking.value = targets
+        reloadAll(targets)
+    }
+
+    fun endPeek() {
+        val pages = _peeking.value
+        if (pages.isEmpty()) return
+        _peeking.value = emptySet()
+        reloadAll(pages)
+    }
+
+    private fun reloadAll(pages: Set<ReaderPage>) {
+        val targets = synchronized(shown) { shown.keys.filter { it.base in pages } }
+        targets.forEach { scope.launch { reload(it) } }
     }
 
     /** 畫面上是 [pages] 的第 [index] 頁：先翻它，再往後翻幾頁。 */
@@ -118,6 +173,8 @@ object ReaderTranslation {
     /** 離開閱讀器：一分鐘內沒有回來就放掉模型佔用的記憶體。 */
     fun release() {
         pause()
+        _peeking.value = emptySet()
+        drawn.evictAll()
         isReaderOpen = false
         scheduleUnload()
     }
@@ -144,10 +201,13 @@ object ReaderTranslation {
     fun onSettingsChanged() {
         finished.clear()
         failed.clear()
+        drawn.evictAll()
+        _peeking.value = emptySet()
         _status.value = Status.Idle
         val translated = synchronized(shown) {
             shown.filterValues { it }.keys.toList().onEach { shown[it] = false }
         }
+        _shownChanges.update { it + 1 }
         if (engine.settings.enabled.value) return
         pause()
         scope.launch { translated.forEach { reload(it) } }
@@ -197,25 +257,30 @@ object ReaderTranslation {
     }
 
     /** 回傳這一頁有沒有譯文可以顯示。 */
-    private suspend fun translate(page: ReaderPage): Boolean = translate(page, null) {
+    private suspend fun translate(page: ReaderPage): Boolean = translate(page, page.mangaId, null) {
         _status.value = Status.Translating(page.number)
     }?.blocks.orEmpty().isNotEmpty()
 
     /** 不在閱讀器裡的頁（整話翻譯）。沒有東西可翻（例如動畫圖片）時回傳 null。 */
-    suspend fun translateInBackground(page: ReaderPage, previous: PageTranslation?): PageTranslation? =
-        translate(page, previous) {}
+    suspend fun translateInBackground(page: ReaderPage, manga: Long, previous: PageTranslation?): PageTranslation? =
+        translate(page, manga, previous) {}
 
-    private suspend fun translate(page: ReaderPage, previous: PageTranslation?, onStart: () -> Unit): PageTranslation? {
+    private suspend fun translate(
+        page: ReaderPage,
+        manga: Long?,
+        previous: PageTranslation?,
+        onStart: () -> Unit,
+    ): PageTranslation? {
         val stream = page.stream ?: return null
         val bytes = withContext(Dispatchers.IO) {
             ((stream as? TranslatedStream)?.original ?: stream)().use { it.readBytes() }
         }
         val key = engine.key(bytes)
-        engine.cached(key)?.let { return it }
+        engine.cached(key, manga)?.let { return it }
         if (ImageUtil.isAnimatedAndSupported(Buffer().write(bytes))) return null
         val bitmap = decode(bytes) ?: return null
         onStart()
-        return engine.translate(key, bitmap, previous)
+        return engine.translate(key, bitmap, manga, previous)
     }
 
     private suspend fun reload(page: ReaderPage) = withContext(Dispatchers.Main) {
@@ -226,13 +291,14 @@ object ReaderTranslation {
         if (page.status == Page.State.LoadPage) page.status = Page.State.Ready
     }
 
-    private fun draw(bytes: ByteArray, translation: PageTranslation): ByteArray? {
+    private fun draw(key: String, bytes: ByteArray, translation: PageTranslation): ByteArray? {
         if (translation.blocks.isEmpty()) return null
+        drawn[key]?.let { (drawnFrom, image) -> if (drawnFrom == translation) return image }
         val bitmap = decode(bytes) ?: return null
         if (bitmap.width != translation.width || bitmap.height != translation.height) return null
         val output = ByteArrayOutputStream(bytes.size)
-        engine.render(bitmap, translation).compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)
-        return output.toByteArray()
+        engine.render(key, bitmap, translation).compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)
+        return output.toByteArray().also { drawn.put(key, translation to it) }
     }
 
     private fun decode(bytes: ByteArray): Bitmap? {
@@ -251,6 +317,7 @@ object ReaderTranslation {
     }
 
     private const val MAX_PIXELS = 40_000_000L
+    private const val DRAWN_BYTES = 16 * 1024 * 1024
     private const val JPEG_QUALITY = 95
     private const val RELOAD_DELAY_MS = 50L
     private const val UNLOAD_DELAY_MS = 60_000L

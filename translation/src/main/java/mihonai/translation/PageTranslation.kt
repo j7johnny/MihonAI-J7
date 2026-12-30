@@ -2,14 +2,23 @@ package mihonai.translation
 
 import kotlinx.serialization.Serializable
 import mihonai.translation.layout.Box
+import mihonai.translation.llm.Term
 
-/** 一頁的翻譯結果。只存文字和位置，不存圖片；顯示時再畫到原圖上。 */
+/**
+ * 一頁的翻譯結果。只存文字和位置，不存圖片；顯示時再畫到原圖上。
+ * [terms] 是翻譯時套用的人名對照：對照表改了，只有用到那些名字的頁要重翻。
+ */
 @Serializable
-data class PageTranslation(val width: Int, val height: Int, val blocks: List<TranslatedBlock>)
+data class PageTranslation(
+    val width: Int,
+    val height: Int,
+    val blocks: List<TranslatedBlock>,
+    val terms: List<Term> = emptyList(),
+)
 
 /**
  * 一塊（通常是一個對話框）。[raw] 是模型原本的輸出（還沒轉成台灣用語），翻下一頁時當作前文。
- * [lines] 是原文每一行（直排是每一欄）的外框四角：x0, y0, x1, y1…。
+ * [lines] 是原文每一行（直排是每一欄）的外框四角：x0, y0, x1, y1…。[bubble] 是偵測到的對話框。
  */
 @Serializable
 data class TranslatedBlock(
@@ -19,4 +28,5 @@ data class TranslatedBlock(
     val vertical: Boolean,
     val lines: List<List<Float>>,
     val raw: String = target,
+    val bubble: Box? = null,
 )

@@ -103,6 +103,13 @@ class ChapterTranslation private constructor(private val context: Context) {
         _results.value = emptyMap()
     }
 
+    /** 對照表改過：這部漫畫的章節可以再翻一次（沒有用到的頁會直接沿用）。 */
+    suspend fun forgetResults(mangaId: Long) {
+        val chapters = context.metroGraph<ChapterTranslationGraph>().getChaptersByMangaId.await(mangaId).map { it.id }
+        preferences.edit { chapters.forEach { remove("$KEY_RESULT$it") } }
+        _results.update { it - chapters.toSet() }
+    }
+
     /** 設定（例如「只在充電時」）改變後，照新的條件重新排程。 */
     fun reschedule() {
         if (_queue.value.isNotEmpty()) start(ExistingWorkPolicy.REPLACE)
@@ -180,7 +187,7 @@ class ChapterTranslation private constructor(private val context: Context) {
                 coolDown { _progress.value = progress.copy(cooling = true) }
                 _progress.value = progress
                 try {
-                    previous = ReaderTranslation.translateInBackground(page, previous)
+                    previous = ReaderTranslation.translateInBackground(page, manga.id, previous)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

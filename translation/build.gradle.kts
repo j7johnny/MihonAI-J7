@@ -82,6 +82,9 @@ dependencies {
     implementation(files(nativeRuntimeClasses.map { it.outputDirectory.file("onnxruntime.jar") }))
     implementation(files(nativeRuntimeClasses.map { it.outputDirectory.file("geniex.jar") }))
 
+    // 模型包在裡面，不用下載、也不需要 Google Play 服務；回傳使用統計的元件在 AndroidManifest.xml 拿掉了
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+
     implementation(libs.androidx.core)
     implementation(libs.bundles.kotlinx.coroutines)
     implementation(libs.kotlinx.serialization.json)

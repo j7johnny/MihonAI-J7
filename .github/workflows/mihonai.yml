@@ -9,8 +9,14 @@ on:
   push:
     branches: ['mihon-ai*']
   workflow_dispatch:
+  # 由 mihonai-release.yml（手動打包）呼叫
+  workflow_call:
+    outputs:
+      version:
+        value: ${{ jobs.build.outputs.version }}
 
 concurrency:
+  # github.workflow 是最外層的名稱，所以手動打包和一般的推送不會互相取消
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
@@ -32,6 +38,8 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -62,6 +70,10 @@ jobs:
       # 不加 -Pdist：預設就不含 Firebase 統計和上游的更新檢查
       - name: Build
         run: ./gradlew assembleRelease
+
+      - name: Read version
+        id: version
+        run: sed -n 's/^ *versionName = "\(.*\)"/version=\1/p' app/build.gradle.kts | head -1 >> "$GITHUB_OUTPUT"
 
       - name: Check APK contents
         run: |

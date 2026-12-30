@@ -1,13 +1,14 @@
 package mihonai.translation.ocr
 
 import mihonai.translation.layout.Box
+import mihonai.translation.vision.Bubbles
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
-/** 要一起翻譯的一塊字。[lines] 照閱讀順序。 */
-class TextBlock(val lines: List<OcrLine>) {
+/** 要一起翻譯的一塊字。[lines] 照閱讀順序；[bubble] 是它所在的對話框（沒有框的字是 null）。 */
+class TextBlock(val lines: List<OcrLine>, val bubble: Box? = null) {
     val box = Box(
         floor(lines.minOf { it.box.left }).toInt(),
         floor(lines.minOf { it.box.top }).toInt(),
@@ -24,26 +25,29 @@ class TextBlock(val lines: List<OcrLine>) {
     private fun Char?.isLatin() = this != null && code < 0x250 && !isWhitespace()
 }
 
-/** 整頁漫畫 → 照閱讀順序排好的文字塊。 */
-class PageReader(private val ocr: PaddleOcr) {
+/** 一行一行讀出圖上的字（座標是圖上的像素）。 */
+fun interface LineReader {
+    fun read(image: Pixels): List<OcrLine>
+}
+
+/** PP-OCR：長圖切成幾段分別找字，找到的框再一起讀。 */
+class PaddleReader(private val ocr: PaddleOcr) : LineReader {
+
+    override fun read(image: Pixels): List<OcrLine> {
+        val boxes = PageReader.tiles(image.width, image.height).flatMap { (top, bottom) ->
+            PageReader.shifted(ocr.detect(image.rows(top, bottom)), { it }, image.height, top, bottom) { _, box -> box }
+        }
+        return ocr.read(image, PageReader.removeDuplicates(boxes) { it })
+    }
+}
+
+/** 整頁漫畫 → 照閱讀順序排好的文字塊。[findBubbles] 找不到對話框時照字的距離分段。 */
+class PageReader(private val reader: LineReader, private val findBubbles: (Pixels) -> Bubbles? = { null }) {
 
     fun read(image: Pixels): List<TextBlock> {
-        val boxes = tiles(image.width, image.height).flatMap { (top, bottom) -> detect(image, top, bottom) }
-        val lines = ocr.read(image, removeDuplicates(boxes))
-        return readingOrder(PaddleLayout.arrange(lines).map { TextBlock(it.lines) })
-    }
-
-    private fun detect(image: Pixels, top: Int, bottom: Int): List<TextBox> {
-        if (top == 0 && bottom == image.height) return ocr.detect(image)
-        val tile = Pixels(
-            image.width,
-            bottom - top,
-            image.argb.copyOfRange(top * image.width, bottom * image.width),
-        )
-        return ocr.detect(tile)
-            // 碰到切口的字可能只有一半；相鄰的那一段重疊夠多，會看到完整的
-            .filter { (top == 0 || it.top > 2) && (bottom == image.height || it.bottom < tile.height - 2) }
-            .map { box -> TextBox(box.xs, FloatArray(4) { box.ys[it] + top }, box.score) }
+        val lines = reader.read(image)
+        if (lines.isEmpty()) return emptyList()
+        return readingOrder(group(lines, findBubbles(image)))
     }
 
     companion object {
@@ -62,15 +66,68 @@ class PageReader(private val ocr: PaddleOcr) {
             }
         }
 
-        internal fun removeDuplicates(boxes: List<TextBox>): List<TextBox> {
-            val kept = ArrayList<TextBox>()
-            for (box in boxes.sortedByDescending { area(it) }) {
-                val duplicate = kept.any { other ->
+        /** 一段（從 [top] 到 [bottom]）裡找到的東西換回整張圖的座標。碰到切口的可能只有一半，丟掉；相鄰的那一段會看到完整的。 */
+        internal fun <T> shifted(
+            found: List<T>,
+            box: (T) -> TextBox,
+            height: Int,
+            top: Int,
+            bottom: Int,
+            move: (T, TextBox) -> T,
+        ): List<T> {
+            if (top == 0 && bottom == height) return found
+            return found
+                .filter { (top == 0 || box(it).top > 2) && (bottom == height || box(it).bottom < bottom - top - 2) }
+                .map { item ->
+                    box(item).let { b -> move(item, TextBox(b.xs, FloatArray(4) { b.ys[it] + top }, b.score)) }
+                }
+        }
+
+        /** 不同對話框的字絕不合在一起；同一個對話框裡、偵測成同一段的字一定合在一起。 */
+        internal fun group(lines: List<OcrLine>, found: Bubbles?): List<TextBlock> {
+            if (found == null) return PaddleLayout.arrange(lines).map { TextBlock(it.lines) }
+            return lines.groupBy { line ->
+                found.bubbles.filter { covers(it, line.box) }.minByOrNull {
+                    it.width *
+                        it.height
+                }
+            }
+                .flatMap { (bubble, members) ->
+                    val blocks = PaddleLayout.arrange(members).map { TextBlock(it.lines, bubble) }
+                    if (bubble == null) return@flatMap blocks
+                    blocks.groupBy { block ->
+                        val text = found.texts.filter { text -> block.lines.all { covers(text, it.box) } }
+                            .minByOrNull { it.width * it.height }
+                        // 沒有對到哪一段的自己一塊
+                        (text ?: block) to block.vertical
+                    }.values.map { same ->
+                        val ordered = if (same.first().vertical) {
+                            same.sortedByDescending { it.box.right }
+                        } else {
+                            same.sortedBy { it.box.top }
+                        }
+                        TextBlock(ordered.flatMap { it.lines }, bubble)
+                    }
+                }
+        }
+
+        /** 這一行大部分在 [area] 裡。 */
+        private fun covers(area: Box, line: TextBox): Boolean {
+            val w = min(line.right, area.right.toFloat()) - max(line.left, area.left.toFloat())
+            val h = min(line.bottom, area.bottom.toFloat()) - max(line.top, area.top.toFloat())
+            return w > 0 && h > 0 && w * h > area(line) * 0.7f
+        }
+
+        internal fun <T> removeDuplicates(items: List<T>, boxOf: (T) -> TextBox): List<T> {
+            val kept = ArrayList<T>()
+            for (item in items.sortedByDescending { area(boxOf(it)) }) {
+                val box = boxOf(item)
+                val duplicate = kept.map(boxOf).any { other ->
                     val w = min(box.right, other.right) - max(box.left, other.left)
                     val h = min(box.bottom, other.bottom) - max(box.top, other.top)
                     w > 0 && h > 0 && w * h > area(box) * 0.6f
                 }
-                if (!duplicate) kept += box
+                if (!duplicate) kept += item
             }
             return kept
         }

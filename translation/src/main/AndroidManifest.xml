@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <application>
         <!-- 和 Snapdragon 的 NPU 溝通用的系統函式庫；其他手機沒有也能安裝 -->
@@ -12,6 +13,22 @@
         <uses-native-library
             android:name="libOpenCL.so"
             android:required="false" />
+
+        <!-- ML Kit 靠這幾個元件把使用統計傳給 Google。拿掉登錄之後，它找不到負責連網的程式，統計就不會存、也不會傳 -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="remove" />
+        <service
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
+            tools:node="remove" />
+        <receiver
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
+            tools:node="remove" />
+        <!-- 選了 ML Kit 才初始化，不要每次開 App 都執行 -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            tools:node="remove" />
     </application>
 
 </manifest>

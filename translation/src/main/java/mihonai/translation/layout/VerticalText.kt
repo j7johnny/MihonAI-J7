@@ -145,7 +145,8 @@ object VerticalText {
     /** 換欄的記號（原文的換行）。 */
     const val NEW_COLUMN = "\n"
 
-    private val NOT_AT_START = "︐︑︒︓︔︕︖﹂﹄︶︼︾﹀︺︸︙".map { it.toString() }.toSet()
+    /** 不能放在一欄開頭的標點。 */
+    val NOT_AT_START = "︐︑︒︓︔︕︖﹂﹄︶︼︾﹀︺︸︙".map { it.toString() }.toSet()
 
     /** 直排用的標點（Unicode 的直排符號）。 */
     private val FORMS = mapOf(
