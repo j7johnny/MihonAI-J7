@@ -10,6 +10,7 @@ import android.util.LruCache
 import androidx.core.content.getSystemService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -116,11 +117,12 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         val ocr = settings.ocr.value
         // 預設的選擇不寫出來：之前翻好的快取才能繼續用
         val reader = if (ocr == ModelCatalog.mangaOcr) "" else "-${ocr.id}"
-        val part = if (onlyBubbles) "-bubbles" else ""
+        val part = if (settings.skipArtwork.value) "-plain" else ""
         return "${settings.model.value.id}$reader$part-v$CACHE_VERSION"
     }
 
-    private val onlyBubbles get() = settings.onlyBubbles.value && settings.detectBubbles.value
+    /** [key] 還符合現在的設定。做到一半改了設定的話，結果是新舊混合的，不能存。 */
+    private fun isCurrent(key: String) = key.endsWith("-$setup")
 
     /** 翻好的結果。[manga] 的對照表改過、而且這一頁用得到的話，當作還沒翻。 */
     fun cached(key: String, manga: Long?): PageTranslation? = try {
@@ -153,8 +155,9 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 val pixels = decode()?.toPixels() ?: return@withContext null
                 val started = SystemClock.elapsedRealtime()
                 val blocks = pageReader().read(pixels)
+                    .filterNot { settings.skipArtwork.value && renderer.isOnArtwork(pixels, it) }
                 Log.i(TAG, "${blocks.size} blocks: OCR ${SystemClock.elapsedRealtime() - started} ms")
-                Reading(pixels.width, pixels.height, blocks).also { readings.put(id, it) }
+                Reading(pixels.width, pixels.height, blocks).also { if (isCurrent(key)) readings.put(id, it) }
             }
         }
     }
@@ -194,7 +197,11 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         val reading = reading(key, decode) ?: return null
         return translating.withLock {
             cached(key, manga)?.let { return@withLock it }
-            withContext(Dispatchers.Default) { translate(key, reading, manga, previous) }
+            withContext(Dispatchers.Default) {
+                // 用語字典第一次載入要零點幾秒，趁模型在翻譯時準備好
+                launch { converter.warmUp() }
+                translate(key, reading, manga, previous)
+            }
         }
     }
 
@@ -206,13 +213,11 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     ): PageTranslation {
         val spec = settings.model.value
         val started = SystemClock.elapsedRealtime()
-        // 整頁都找不到對話框時可能是沒偵測到，還是全部翻
-        val skipOutside = onlyBubbles && reading.blocks.any { it.bubble != null }
         val hasKana = reading.blocks.any { block -> block.text.any(::isKana) }
         val wanted = if (spec.format.japaneseOnly && !hasKana) {
             emptyList()
         } else {
-            reading.blocks.filter { isWorthTranslating(it.text) && (it.bubble != null || !skipOutside) }
+            reading.blocks.filter { isWorthTranslating(it.text) }
         }
         val terms = terms(manga, wanted.map { it.text })
         val targets = translate(spec, wanted.map { it.text }, previous, terms)
@@ -226,16 +231,14 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 raw = target,
                 box = block.box,
                 vertical = block.vertical,
-                lines = block.lines.map { line ->
-                    List(8) { if (it % 2 == 0) line.box.xs[it / 2] else line.box.ys[it / 2] }
-                },
+                lines = block.corners,
                 bubble = block.bubble,
             )
         }
         if (manga != null && translated.isNotEmpty()) glossaries.observe(manga, wanted.map { it.text })
         // 只記留下來的句子用到的對照，之後 [cached] 才比得出對照表有沒有改過
         val used = terms.filter { term -> translated.any { term.source in it.source } }
-        return PageTranslation(reading.width, reading.height, translated, used).also { save(key, it) }
+        return PageTranslation(reading.width, reading.height, translated, used).also { if (isCurrent(key)) save(key, it) }
     }
 
     /** 簡轉繁會把人名裡的字也換掉（里奈 → 裡奈），換回對照表寫的。 */
@@ -294,9 +297,9 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     fun needsRepair(key: String, page: PageTranslation): Boolean =
         settings.repairBackground.value && page.blocks.isNotEmpty() && !patchFile(key).exists()
 
-    /** 補好 [page] 的背景並存起來。回傳有沒有補了什麼。[decode] 和 [read] 的相同。 */
+    /** 補好 [page] 的背景並存起來（別的地方先補好了就直接用）。回傳有沒有補了什麼。[decode] 和 [read] 的相同。 */
     suspend fun repair(key: String, page: PageTranslation, decode: () -> Bitmap?): Boolean = repairing.withLock {
-        if (!needsRepair(key, page)) return@withLock false
+        if (!needsRepair(key, page)) return@withLock !patches(key).isNullOrEmpty()
         withContext(Dispatchers.Default) {
             val started = SystemClock.elapsedRealtime()
             try {

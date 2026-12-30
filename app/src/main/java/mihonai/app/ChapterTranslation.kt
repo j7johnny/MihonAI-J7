@@ -198,7 +198,8 @@ class ChapterTranslation private constructor(private val context: Context) {
                 block()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // 包括很大的圖讓記憶體不夠：略過這一頁，其他頁繼續
                 logcat(LogPriority.ERROR, e) { "Failed to translate page ${page.number} of $title" }
                 complete = false
             }
@@ -221,7 +222,7 @@ class ChapterTranslation private constructor(private val context: Context) {
                         if (next != null) ReaderTranslation.readInBackground(next, manga)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (e: Exception) {
+                    } catch (e: Throwable) {
                         // 輪到那一頁時會再讀一次
                         logcat(LogPriority.WARN, e) { "Failed to read page ${next?.number} of $title" }
                     }

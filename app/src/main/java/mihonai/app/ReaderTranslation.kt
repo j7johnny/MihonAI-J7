@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -21,6 +22,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,6 +89,9 @@ object ReaderTranslation {
     /** 譯文已經可以看，但字後面的圖畫還沒補的頁。 */
     private val unrepaired = pageSet()
 
+    /** 改設定之前就換上譯文、畫面上還是舊譯文的頁。 */
+    private val stale = pageSet()
+
     /** 上面幾個集合改變時加一，讓等著的工作重看一次有沒有事做。 */
     private val progress = MutableStateFlow(0)
 
@@ -117,6 +123,7 @@ object ReaderTranslation {
     ) : () -> InputStream {
         override fun invoke(): InputStream {
             setShown(page, false)
+            stale -= page
             if (!engine.settings.enabled.value || page.base in _peeking.value) return original()
             val bytes = original().use { it.readBytes() }
             val translated = try {
@@ -222,6 +229,7 @@ object ReaderTranslation {
         val translated = synchronized(shown) {
             shown.filterValues { it }.keys.toList().onEach { shown[it] = false }
         }
+        stale += translated
         _shownChanges.update { it + 1 }
         if (engine.settings.enabled.value) return
         pause()
@@ -238,7 +246,12 @@ object ReaderTranslation {
         launch {
             each({ engine.canReadAhead && it !in prepared && it !in finished && it !in failed }) { page ->
                 prepared += page
-                read(page)
+                try {
+                    read(page)
+                } catch (e: CancellationException) {
+                    prepared -= page
+                    throw e
+                }
             }
         }
     }
@@ -256,9 +269,12 @@ object ReaderTranslation {
             coroutineScope {
                 val job = launch { action(page) }
                 val watcher = launch {
-                    window.first { pages ->
-                        page !in pages || pages.first().let { it !== page && it.isLoaded && wanted(it) }
-                    }
+                    window
+                        // 眼前的頁也可能是現在才載入好的
+                        .flatMapLatest { pages -> pages.firstOrNull()?.statusFlow?.map { pages } ?: flowOf(pages) }
+                        .first { pages ->
+                            page !in pages || pages.first().let { it !== page && it.isLoaded && wanted(it) }
+                        }
                     job.cancel()
                 }
                 job.join()
@@ -284,7 +300,12 @@ object ReaderTranslation {
             }
             finished += page
             _status.value = Status.Idle
-            if (image == null || translation == null || translation.blocks.isEmpty()) return
+            if (image == null || translation == null || translation.blocks.isEmpty()) {
+                // 改了設定之後變成沒有東西要翻：把舊譯文換回原圖
+                val old = synchronized(stale) { stale.filter { it.base === page } }
+                withContext(NonCancellable) { old.forEach { reload(it) } }
+                return
+            }
             if (engine.needsRepair(image.key, translation)) unrepaired += page
             show(page, image, translation) { !it }
         } catch (e: CancellationException) {
@@ -343,9 +364,12 @@ object ReaderTranslation {
     ) {
         val pages = synchronized(shown) { shown.filter { it.key.base === page && replace(it.value) }.keys.toList() }
         if (pages.isEmpty() || page in _peeking.value) return
-        // 先畫好再換，讀者就不會看到讀取中的圈圈
-        draw(image.key, image.bytes, translation)
-        pages.forEach { reload(it) }
+        // 讀者剛好在這時翻走也要做完：這一頁不會再處理一次，停在一半就會一直是原圖或讀取中
+        withContext(NonCancellable) {
+            // 先畫好再換，讀者就不會看到讀取中的圈圈
+            draw(image.key, image.bytes, translation)
+            pages.forEach { reload(it) }
+        }
     }
 
     /** 原圖和它在快取裡的鑰匙。 */

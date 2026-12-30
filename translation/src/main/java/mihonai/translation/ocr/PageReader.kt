@@ -17,6 +17,10 @@ class TextBlock(val lines: List<OcrLine>, val bubble: Box? = null) {
         ceil(lines.maxOf { it.box.bottom }).toInt(),
     )
     val vertical = lines.count { it.vertical } * 2 > lines.size
+
+    /** 每一行的四角：x0, y0, x1, y1…。 */
+    val corners: List<List<Float>>
+        get() = lines.map { line -> List(8) { if (it % 2 == 0) line.box.xs[it / 2] else line.box.ys[it / 2] } }
     val text: String = lines.fold("") { joined, line ->
         // 英文等用空格分詞的文字，換行處要補空格；日文、中文直接相連
         val space = joined.lastOrNull().isLatin() && line.text.firstOrNull().isLatin()

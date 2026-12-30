@@ -86,6 +86,30 @@ class PromptFormatTest {
     }
 
     @Test
+    fun `a page is halved until the lines match and earlier lines are not repeated`(): Unit = runBlocking {
+        val asked = ArrayList<List<String>>()
+        val generator = object : TextGenerator {
+            override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
+                val lines = prompt.substringAfter("翻译成简体中文：\n").substringBefore("<|im_end|>").lines()
+                asked += lines
+                return when {
+                    // 「二」「三」在一起就會被合併
+                    "二" in lines && "三" in lines -> lines.drop(1).joinToString("\n") { "${it}譯" }
+                    // 單獨一句又有前文時，連前文一起翻出來
+                    lines == listOf("三") && "历史翻译" in prompt -> "一譯\n二譯\n三譯"
+                    else -> lines.joinToString("\n") { "${it}譯" }
+                }
+            }
+
+            override fun close() = Unit
+        }
+
+        LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("一", "二", "三")) shouldBe
+            listOf("一譯", "二譯", "三譯")
+        asked shouldContainExactly listOf(listOf("一", "二", "三"), listOf("一", "二"), listOf("三"), listOf("三"))
+    }
+
+    @Test
     fun `names in the glossary reach every model`() {
         val terms = listOf(Term("美咲", "美咲子"), Term("健太", "阿健"))
         for (format in PromptFormat.entries) {

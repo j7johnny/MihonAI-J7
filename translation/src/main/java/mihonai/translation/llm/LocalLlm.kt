@@ -24,17 +24,36 @@ internal class LocalLlm(
         val done = previous.takeLast(HISTORY_LINES).toMutableList()
         val out = ArrayList<String>(lines.size)
         for (batch in batches(lines, format.linesTogether)) {
-            val together = format.parse(generate(batch, done, terms), batch.size)
-            val targets = if (together?.size == batch.size) {
-                together
-            } else {
-                // 模型把句子合併或拆開了，對不回原本的對話框：改成一句一句翻
-                batch.map { format.parse(generate(listOf(it), done, terms), 1)?.joinToString("").orEmpty() }
-            }
+            val targets = translateBatch(batch, done, terms)
             out += targets
             batch.zip(targets) { source, target -> done += TranslatedLine(source, target) }
         }
         return out
+    }
+
+    /**
+     * 模型偶爾會把兩句合併，行數就對不回原本的對話框：切成兩半各自重翻。
+     * 不直接改成一句一句：句子太短時，模型常把前文當成要翻的內容（見 [translateLine]），也沒有上下文可以參考。
+     */
+    private suspend fun translateBatch(
+        lines: List<String>,
+        history: List<TranslatedLine>,
+        terms: List<Term>,
+    ): List<String> {
+        if (lines.size == 1) return listOf(translateLine(lines.single(), history, terms))
+        val together = format.parse(generate(lines, history, terms), lines.size)
+        if (together?.size == lines.size) return together
+        val (first, second) = lines.chunked((lines.size + 1) / 2)
+        val done = translateBatch(first, history, terms)
+        return done + translateBatch(second, history + first.zip(done, ::TranslatedLine), terms)
+    }
+
+    /** 只有一句時，輸出好幾行或長得不合理，就是把前文也翻了一次：不給前文再翻。 */
+    private suspend fun translateLine(line: String, history: List<TranslatedLine>, terms: List<Term>): String {
+        val target = format.parse(generate(listOf(line), history, terms), 1).orEmpty()
+        val repeatsHistory = target.size > 1 || target.sumOf { it.length } > line.length * 2 + 8
+        if (history.isEmpty() || !repeatsHistory) return target.joinToString("")
+        return format.parse(generate(listOf(line), emptyList(), terms), 1)?.joinToString("").orEmpty()
     }
 
     private suspend fun generate(lines: List<String>, history: List<TranslatedLine>, terms: List<Term>): String {

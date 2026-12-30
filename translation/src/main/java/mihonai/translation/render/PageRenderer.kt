@@ -15,6 +15,7 @@ import mihonai.translation.layout.BubbleText
 import mihonai.translation.layout.TextInk
 import mihonai.translation.layout.VerticalText
 import mihonai.translation.ocr.Pixels
+import mihonai.translation.ocr.TextBlock
 import mihonai.translation.vision.BackgroundRepair
 import mihonai.translation.vision.BubbleShape
 import mihonai.translation.vision.Hole
@@ -31,10 +32,16 @@ class PageRenderer {
     /** 底色和字的顏色，以及背景是不是素色（多半是對話框）。 */
     private class Style(val ink: TextInk, val flat: Boolean)
 
-    private fun style(image: Pixels, block: TranslatedBlock): Style {
-        val ink = sampleInk(image, block)
-        return Style(ink, PageEraser.isFlat(image, block.lines, ink.background))
+    private fun style(image: Pixels, block: TranslatedBlock) = style(image, block.box, block.lines)
+
+    private fun style(image: Pixels, box: Box, lines: List<List<Float>>): Style {
+        val ink = sampleInk(image, box, lines)
+        return Style(ink, PageEraser.isFlat(image, lines, ink.background))
     }
+
+    /** 直接畫在圖上的字（多半是狀聲詞）。底色乾淨的不算：可能是旁白，或沒偵測到的對話框。 */
+    internal fun isOnArtwork(image: Pixels, block: TextBlock): Boolean =
+        block.bubble == null && !style(image, block.box, block.corners).flat
 
     /** 字後面是圖畫、要用模型補的地方（素色的對話框不用）。補好之後交給 [render]。 */
     internal fun holes(image: Pixels, page: PageTranslation): List<Hole> {
@@ -65,18 +72,18 @@ class PageRenderer {
         return bitmap
     }
 
-    private fun sampleInk(image: Pixels, block: TranslatedBlock): TextInk {
-        val region = block.box.inflate(max(4, glyphSize(block) / 3)).clip(image.width, image.height)
+    private fun sampleInk(image: Pixels, box: Box, lines: List<List<Float>>): TextInk {
+        val region = box.inflate(max(4, glyphSize(lines) / 3)).clip(image.width, image.height)
         val pixels = IntArray(region.width * region.height)
         for (y in 0 until region.height) {
             val from = (region.top + y) * image.width + region.left
             image.argb.copyInto(pixels, y * region.width, from, from + region.width)
         }
         val inner = Box(
-            block.box.left - region.left,
-            block.box.top - region.top,
-            block.box.right - region.left,
-            block.box.bottom - region.top,
+            box.left - region.left,
+            box.top - region.top,
+            box.right - region.left,
+            box.bottom - region.top,
         )
         return TextInk.sample(pixels, region.width, inner) ?: TextInk(WHITE, BLACK)
     }
@@ -88,7 +95,7 @@ class PageRenderer {
         style: Style,
         shape: BubbleShape?,
     ) {
-        val original = glyphSize(block).toFloat()
+        val original = glyphSize(block.lines).toFloat()
         val smallest = min(original, max(MIN_TEXT_PX, image.width / 90f))
         val largest = max(smallest, original * 1.15f)
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -207,8 +214,8 @@ class PageRenderer {
     }
 
     /** 原文一個字大約多大。偵測框比字本身大一圈，所以打個折。 */
-    private fun glyphSize(block: TranslatedBlock): Int {
-        val sizes = block.lines.map { q ->
+    private fun glyphSize(lines: List<List<Float>>): Int {
+        val sizes = lines.map { q ->
             min(
                 kotlin.math.hypot(q[2] - q[0], q[3] - q[1]),
                 kotlin.math.hypot(q[6] - q[0], q[7] - q[1]),
