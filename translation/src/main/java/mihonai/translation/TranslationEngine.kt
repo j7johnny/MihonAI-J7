@@ -238,7 +238,9 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         if (manga != null && translated.isNotEmpty()) glossaries.observe(manga, wanted.map { it.text })
         // 只記留下來的句子用到的對照，之後 [cached] 才比得出對照表有沒有改過
         val used = terms.filter { term -> translated.any { term.source in it.source } }
-        return PageTranslation(reading.width, reading.height, translated, used).also { if (isCurrent(key)) save(key, it) }
+        return PageTranslation(reading.width, reading.height, translated, used).also {
+            if (isCurrent(key)) save(key, it)
+        }
     }
 
     /** 簡轉繁會把人名裡的字也換掉（里奈 → 裡奈），換回對照表寫的。 */
