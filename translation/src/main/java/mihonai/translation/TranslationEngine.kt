@@ -9,6 +9,8 @@ import android.util.Log
 import androidx.core.content.getSystemService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -71,9 +73,6 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     private var reader: LoadedReader? = null
     private var llm: LoadedLlm? = null
     private var bubbles: BubbleDetector? = null
-
-    /** 補背景在顯示圖片時也會用到，那時翻譯可能正在跑，所以另外排隊。 */
-    private val repairLock = Any()
     private var inpainter: MiGan? = null
 
     /** 這次開 App 在 NPU 上失敗過的模型，直接用 CPU。 */
@@ -157,7 +156,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             // 先存好：補背景時被打斷，也不用重翻
             val page = PageTranslation(bitmap.width, bitmap.height, translated, terms).also { save(key, it) }
             if (manga != null) glossaries.observe(manga, wanted.map { it.text })
-            background(key, pixels, page)
+            repair(key, pixels, page)
             page
         }
     }
@@ -190,31 +189,47 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         }
     }
 
-    fun render(key: String, bitmap: Bitmap, translation: PageTranslation): Bitmap {
-        val pixels = bitmap.toPixels()
-        return renderer.render(pixels, translation, background(key, pixels, translation))
+    /** 背景還沒補好時先用簡單的補法，不讓讀者等。 */
+    fun render(key: String, bitmap: Bitmap, translation: PageTranslation): Bitmap =
+        renderer.render(bitmap.toPixels(), translation, patches(key).orEmpty())
+
+    private fun patchFile(key: String) = File(cacheDirectory, "$key.patches")
+
+    private fun patches(key: String): List<Patch>? = try {
+        if (settings.repairBackground.value) PatchFile.read(patchFile(key)) else null
+    } catch (e: IOException) {
+        Log.w(TAG, "Cannot read the background", e)
+        null
     }
 
-    /** 補好的背景：沒有補過就現在補，並存起來。關掉這個功能、或模型出錯時是空的，會改用簡單的補法。 */
-    private fun background(key: String, pixels: Pixels, page: PageTranslation): List<Patch> {
-        if (!settings.repairBackground.value) return emptyList()
-        return synchronized(repairLock) {
-            val file = File(cacheDirectory, "$key.patches")
-            try {
-                PatchFile.read(file) ?: run {
-                    val started = SystemClock.elapsedRealtime()
-                    renderer.repair(pixels, page) { image, hole -> inpainter().fill(image, hole) }.also {
-                        PatchFile.write(file, it)
-                        Log.i(TAG, "${it.size} patches: ${SystemClock.elapsedRealtime() - started} ms")
-                    }
-                }
-            } catch (e: OrtException) {
-                Log.w(TAG, "Cannot repair the background", e)
-                emptyList()
-            } catch (e: IOException) {
-                Log.w(TAG, "Cannot save the background", e)
-                emptyList()
+    /** 翻好了，但背景還沒補（例如補到一半翻走，或之前關掉這個功能）。 */
+    fun needsRepair(key: String, page: PageTranslation): Boolean =
+        settings.repairBackground.value && page.blocks.isNotEmpty() && !patchFile(key).exists()
+
+    /** 補好 [page] 的背景並存起來。回傳有沒有補了什麼。 */
+    suspend fun repair(key: String, bitmap: Bitmap, page: PageTranslation): Boolean = mutex.withLock {
+        withContext(Dispatchers.Default) { repair(key, bitmap.toPixels(), page) }
+    }
+
+    private suspend fun repair(key: String, pixels: Pixels, page: PageTranslation): Boolean {
+        if (!needsRepair(key, page)) return false
+        val context = currentCoroutineContext()
+        val started = SystemClock.elapsedRealtime()
+        return try {
+            val patches = renderer.repair(pixels, page) { image, hole ->
+                // 一塊要一兩秒：讀者翻走了就不要再補下一塊
+                context.ensureActive()
+                inpainter().fill(image, hole)
             }
+            PatchFile.write(patchFile(key), patches)
+            Log.i(TAG, "${patches.size} patches: ${SystemClock.elapsedRealtime() - started} ms")
+            patches.isNotEmpty()
+        } catch (e: OrtException) {
+            Log.w(TAG, "Cannot repair the background", e)
+            false
+        } catch (e: IOException) {
+            Log.w(TAG, "Cannot save the background", e)
+            false
         }
     }
 
@@ -233,10 +248,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         if (reader?.onNpu != true) unloadReader()
         bubbles?.close()
         bubbles = null
-        synchronized(repairLock) {
-            inpainter?.close()
-            inpainter = null
-        }
+        inpainter?.close()
+        inpainter = null
     }
 
     private fun unloadLlm() {

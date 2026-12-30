@@ -276,7 +276,16 @@ object ReaderTranslation {
             ((stream as? TranslatedStream)?.original ?: stream)().use { it.readBytes() }
         }
         val key = engine.key(bytes)
-        engine.cached(key, manga)?.let { return it }
+        engine.cached(key, manga)?.let { translation ->
+            if (!engine.needsRepair(key, translation)) return translation
+            onStart()
+            if (decode(bytes)?.let { engine.repair(key, it, translation) } == true) {
+                // 顯示中的是簡單補過的，換成補好的
+                drawn.remove(key)
+                setShown(page, false)
+            }
+            return translation
+        }
         if (ImageUtil.isAnimatedAndSupported(Buffer().write(bytes))) return null
         val bitmap = decode(bytes) ?: return null
         onStart()
