@@ -53,31 +53,35 @@ def without_edges(ink):
     return ink & ~gone
 
 
-def columns(ink):
-    """直排的每一欄（由右到左）和字的大小；看起來是橫排時回傳 None。"""
-    h, w = ink.shape
+def columns(ink, hint):
+    """直排的每一欄（由右到左）和字的大小；是橫排時回傳 None。[hint] 是整頁讀過一次的 ML Kit 說的方向和大小。"""
     xs, ys = ink.sum(0) > 0, ink.sum(1) > 0
     if not xs.any(): return None
     cols, rows = runs(xs), runs(ys)
-    span = lambda r: r[-1][1] - r[0][0]
-    blank = lambda r: 1 - sum(b - a for a, b in r) / span(r)
-    if len(cols) == 1: vertical = span(rows) > span(cols) * 1.2
-    elif len(rows) == 1: vertical = False
-    else: vertical = blank(cols) > blank(rows)
+    vertical = hint['vertical']
+    if vertical is not True:
+        # 看起來像直排：欄和欄之間的空比字和字之間的空大。ML Kit 說是橫排時，要很明顯才不聽它的
+        between = lambda r: float(np.median([b[0] - a[1] for a, b in zip(r, r[1:])])) if len(r) > 1 else None
+        x, y = between(cols), between(rows)
+        if x is None or y is None:
+            vertical = vertical is None and (rows[-1][1] - rows[0][0]) > (cols[-1][1] - cols[0][0]) * 1.5
+        else:
+            vertical = x > y * (1.2 if vertical is None else 1.4)
     if not vertical: return None
-    size = np.percentile([b - a for a, b in cols], 80)
-    # 注音（振假名）那種細的欄不要；一個字左右兩半分開的併回去
+    size = hint['size'] or float(np.percentile([b - a for a, b in cols], 80))
+    # 一個字左右兩半分開的併回去；注音（振假名）和碎屑那種細的欄不要
     merged = []
     for c in cols:
-        if merged and c[1] - merged[-1][0] <= size * 1.12: merged[-1][1] = c[1]
+        if merged and c[1] - merged[-1][0] <= size * 1.1: merged[-1][1] = c[1]
         else: merged.append(list(c))
-    size = max(b - a for a, b in merged) if len(merged) < 3 else np.percentile([b - a for a, b in merged], 75)
+    wide = [b - a for a, b in merged if b - a > size * .6]
+    if wide: size = max(wide) if len(wide) < 3 else float(np.percentile(wide, 75))
     keep = []
     for a, b in merged:
         tall = runs(ink[:, a:b].sum(1) > 0)
         if b - a >= size * .62: keep.append((a, b))
-        elif b - a < size * .3 and span(tall) > size * .8: keep.append((a, b))  # 整欄都是「……」或「ー」
-    return (keep[::-1], float(size)) if size >= 10 else None
+        elif b - a < size * .3 and tall[-1][1] - tall[0][0] > size * .8: keep.append((a, b))  # 整欄都是「……」或「ー」
+    return (keep[::-1], float(size)) if size >= 10 and keep else None
 
 
 def cells(ink, cols, size):
@@ -119,14 +123,18 @@ def cells(ink, cols, size):
     return [[(max(0, a), b) for a, b in zip(c, c[1:])] for _, c in chosen[1]]
 
 
-def reflow(im, box, cell=CELL):
+def reflow(im, box, hint, cell=CELL):
     x0, y0, x1, y1 = box
+    # 找到的範圍常常少了最後一個字：上下多留一點
+    y0, y1 = min(y0, hint['top']), max(y1, hint['bottom'])
+    if hint['size']: y0, y1 = y0 - round(hint['size'] * .4), y1 + round(hint['size'] * .4)
     p = max(6, round(.1 * min(x1 - x0, y1 - y0)))
     x0, y0, x1, y1 = max(0, x0 - p), max(0, y0 - p), min(im.width, x1 + p), min(im.height, y1 + p)
     gray = im.crop((x0, y0, x1, y1))
     ink, inverted = ink_of(gray)
-    ink = without_edges(ink)
-    found = columns(ink)
+    faint = np.asarray(gray) < 200
+    ink = ink & without_edges(faint if not inverted else np.asarray(gray) > 55)
+    found = columns(ink, hint)
     if not found or not found[0]: return None
     cols, size = found
     a = np.asarray(gray).copy()
@@ -156,7 +164,7 @@ def reflow(im, box, cell=CELL):
                 middle = (ca + cb) / 2
                 dx = round(((l + r) / 2 - middle) * f + cell / 2 - g.width / 2)
                 dy = round((cell - g.height) / 2)
-                if max(r - l, u - t) < size * .72: dy = cell - g.height - 3; dx = min(dx, round((cell - g.width) / 2))
+                if r - l < size * .8 and (l + r) / 2 - middle > size * .05: dy = cell - g.height - 3; dx = round(cell * .12)
                 at = (max(0, min(square.width - g.width, dx)), max(0, min(cell - g.height, dy)))
             square.paste(g, at)
             row.append(square)
@@ -181,26 +189,21 @@ def main(pages, target):
     areas = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'areas.json')))
     os.makedirs(target, exist_ok=True)
     manifest = {}
-    for page, a in areas.items():
+    for CELL, (page, a) in ((c, x) for c in (32, 48, 64) for x in areas.items()):
         im = Image.open(os.path.join(pages, page + '-web.jpg')).convert('L')
         def put(variant, i, image, info):
             name = f'{page}__{variant}__{i:02d}'
             image.save(os.path.join(target, name + '.png')); manifest[name] = dict(page=page, variant=variant, area=i, **info)
         both = a['texts'] + a['free']
-        for i, box in enumerate(both):
-            for scale in (1, 2, 3):
-                image, t = crop(im, box, scale, .15); put(f'text{scale}', i, image, dict(box=box, crop=t))
-        for i, box in enumerate(a['bubbles'] + a['free']):
-            image, t = crop(im, box, 2, 0); put('bubble2', i, image, dict(box=box, crop=t))
         atlas = []
         for i, box in enumerate(both):
-            lines = reflow(im, box)
+            lines = reflow(im, box, a['hints'][i], CELL)
             if not lines: continue
-            image, rows = compose(lines); put('reflow', i, image, dict(box=box, rows=rows))
+            if CELL == 48: manifest[f'{page}__reflow__{i:02d}'] = dict(page=page, variant='reflow', area=i, box=box)
             atlas += lines
         # 整頁的字排成一張圖，只要多讀一次
         if atlas:
-            image, rows = compose(atlas); put('atlas', 0, image, dict(rows=rows))
+            image, rows = compose(atlas, CELL); put(f'atlas{CELL}', 0, image, dict(rows=rows))
     json.dump(manifest, open(os.path.join(target, 'manifest.json'), 'w'))
     print(len(manifest), 'images')
 
