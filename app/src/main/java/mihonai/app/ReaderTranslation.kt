@@ -123,7 +123,7 @@ object ReaderTranslation {
 
     private val ReaderPage.mangaId: Long?
         get() = try {
-            chapter.chapter.manga_id
+            chapter.chapter.mangaId
         } catch (_: UninitializedPropertyAccessException) {
             null
         }
