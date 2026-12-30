@@ -14,6 +14,8 @@ import mihonai.translation.ocr.TextBox
 import mihonai.translation.ocr.VerticalRereader
 import mihonai.translation.vision.Bubbles
 import org.junit.jupiter.api.Test
+import kotlin.math.cos
+import kotlin.math.sin
 
 class VerticalRereaderTest {
 
@@ -91,10 +93,11 @@ class VerticalRereaderTest {
     @Test
     fun `the outline of a bubble is not read`() {
         column(200, 120, 3)
-        // 對話框的框線穿過裁切的範圍
-        fill(150, 60, 2, 200)
-        fill(150, 60, 110, 2)
-        val bubble = Box(150, 60, 260, 260)
+        val bubble = Box(150, 60, 270, 260)
+        for (degree in 0 until 720) {
+            val angle = Math.toRadians(degree / 2.0)
+            fill((209 + 58 * cos(angle)).toInt(), (159 + 98 * sin(angle)).toInt(), 2, 2)
+        }
 
         val lines = VerticalRereader(CountingReader()).read(page, emptyList(), Bubbles(listOf(bubble), emptyList()))
 
