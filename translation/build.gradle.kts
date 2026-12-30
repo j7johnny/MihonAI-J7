@@ -25,9 +25,10 @@ val genieXVersion = "0.12.0"
 val onnxRuntimeQnn by configurations.creating { isTransitive = false }
 val onnxRuntimeCpu by configurations.creating { isTransitive = false }
 val genieX by configurations.creating { isTransitive = false }
+val mlKitTransport by configurations.creating { isTransitive = false }
 
 val nativeRuntimeClasses by tasks.registering(ExtractClassesTask::class) {
-    archives.from(onnxRuntimeQnn, genieX)
+    archives.from(onnxRuntimeQnn, genieX, mlKitTransport)
     outputDirectory.set(layout.buildDirectory.dir("generated/native-runtime/classes"))
 }
 val nativeRuntimeLibraries by tasks.registering(ExtractLibrariesTask::class) {
@@ -82,8 +83,13 @@ dependencies {
     implementation(files(nativeRuntimeClasses.map { it.outputDirectory.file("onnxruntime.jar") }))
     implementation(files(nativeRuntimeClasses.map { it.outputDirectory.file("geniex.jar") }))
 
-    // 模型包在裡面，不用下載、也不需要 Google Play 服務；回傳使用統計的元件在 AndroidManifest.xml 拿掉了
-    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    // 模型包在裡面，不用下載、也不需要 Google Play 服務。
+    // 它把使用統計傳給 Google 的程式全在 transport-backend-cct 裡：換成只剩兩個設定用類別的版本，沒有連網的能力
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1") {
+        exclude(group = "com.google.android.datatransport", module = "transport-backend-cct")
+    }
+    mlKitTransport("com.google.android.datatransport:transport-backend-cct:2.3.3@aar")
+    implementation(files(nativeRuntimeClasses.map { it.outputDirectory.file("transport.jar") }))
 
     implementation(libs.androidx.core)
     implementation(libs.bundles.kotlinx.coroutines)
@@ -93,8 +99,14 @@ dependencies {
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 
-/** 從 AAR 取出 classes.jar，去掉 ONNX Runtime 連網回傳統計的類別。 */
+/** 從 AAR 取出 classes.jar，去掉連網回傳使用統計的類別。 */
 abstract class ExtractClassesTask : DefaultTask() {
+    private companion object {
+        /** ML Kit 的程式只提到這兩個（傳送目的地的名稱和設定）。 */
+        val TRANSPORT_CLASSES = listOf("CCTDestination", "StringMerger")
+            .map { "com/google/android/datatransport/cct/$it.class" }
+    }
+
     @get:InputFiles
     abstract val archives: ConfigurableFileCollection
 
@@ -104,7 +116,11 @@ abstract class ExtractClassesTask : DefaultTask() {
     @TaskAction
     fun extract() {
         for (archive in archives) {
-            val name = if (archive.name.startsWith("geniex")) "geniex.jar" else "onnxruntime.jar"
+            val name = when {
+                archive.name.startsWith("geniex") -> "geniex.jar"
+                archive.name.startsWith("transport") -> "transport.jar"
+                else -> "onnxruntime.jar"
+            }
             val output = outputDirectory.file(name).get().asFile
             ZipFile(archive).use { aar ->
                 val classes = ZipInputStream(aar.getInputStream(aar.getEntry("classes.jar")))
@@ -112,6 +128,7 @@ abstract class ExtractClassesTask : DefaultTask() {
                     generateSequence { classes.nextEntry }
                         .filterNot { it.isDirectory || it.name.startsWith("ai/onnxruntime/telemetry/") }
                         .filterNot { it.name.startsWith("ai/onnxruntime/TelemetryInitializer") }
+                        .filter { name != "transport.jar" || it.name in TRANSPORT_CLASSES }
                         .forEach { entry ->
                             // 時間固定，輸出才會每次相同
                             jar.putNextEntry(ZipEntry(entry.name).apply { time = 0 })

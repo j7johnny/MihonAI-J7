@@ -80,8 +80,8 @@ ONNX Runtime 1.29.0 和 GenieX 0.12.0 這一組在 jp-translator 上實機驗證
 - 翻譯模組唯一會連網的是下載模型檔，而且只在按下「下載」時發生。也可以自己把檔案放進手機，用「從檔案匯入模型」。
 - 官方的 ONNX Runtime AAR 會在 App 啟動時載入，並把使用統計傳給 Microsoft。這裡不直接使用那個 AAR：
   `translation/build.gradle.kts` 只取出需要的部分，剔除負責連網的類別，另外再設定 `ORT_DISABLE_TELEMETRY`。
-- ML Kit 原本會把使用統計傳給 Google。`translation/src/main/AndroidManifest.xml` 拿掉了負責這件事的元件，
-  沒有它們，統計不會儲存也不會傳送；辨識本身不需要網路，也不需要 Google Play 服務。
+- ML Kit 原本會把使用統計傳給 Google。負責連網的程式庫沒有打包進來（`translation/build.gradle.kts`），
+  相關元件也從 manifest 拿掉，所以統計不會儲存也不會傳送；辨識本身不需要網路，也不需要 Google Play 服務。
 - `LocalOnlyTest` 檢查翻譯模組自己的原始碼，`.github/mihonai/check_apk.py` 檢查建好的 APK；出現其他連網程式就讓建置失敗。
 - 建置時不加 `-Pdist`，不包含上游的 Firebase 統計和更新檢查。
 
