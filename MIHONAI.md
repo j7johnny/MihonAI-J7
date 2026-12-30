@@ -66,7 +66,8 @@ Snapdragon 手機預設用 NPU，其他手機自動用 CPU；設定頁會顯示�
 
 - 翻譯：Qualcomm GenieX 內附的 llama.cpp（Hexagon 後端），模型檔和 CPU 用的是同一個。
 - **翻譯和文字辨識不能同時放上 NPU**：兩邊在 NPU 上共用一個 32 位元的工作區，卻不知道對方佔了多少。
-  實機上先載入文字辨識、再載入 GalTransl 4B，會等不到回應（jp-translator 也發生過）。所以翻譯優先，文字辨識用 CPU；
+  實機上先載入文字辨識、再載入 GalTransl 4B，會等不到回應（jp-translator 也發生過）。所以翻譯優先，文字辨識用 CPU
+  （2026-12-30 在手機上確認這樣改之後正常，不要改回兩個一起用）；
   只有選了不能上 NPU 的翻譯模型時，文字辨識才用 NPU（ONNX Runtime 的 QNN 版，只打包 Snapdragon 8 Elite 的 Hexagon V79）。
 - NPU 出錯或沒有回應時改用 CPU，重新開啟 App 後再試。App 在 NPU 執行中被系統關掉的話，下一次開啟只用 CPU。
 - 超過 3 GB 的模型要分成幾個工作區。
