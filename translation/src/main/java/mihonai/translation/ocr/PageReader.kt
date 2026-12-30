@@ -103,7 +103,7 @@ class PageReader(private val reader: LineReader, private val findBubbles: (Pixel
                         }
                     }
                     blocks.groupBy { block ->
-                        val text = found.texts.filter { text -> block.lines.all { covers(text, it.box) } }
+                        val text = found.texts.filter { it.holdsCenterOf(block.box) }
                             .minByOrNull { it.width * it.height }
                         // 沒有對到哪一段的自己一塊
                         (text ?: block) to block.vertical
@@ -117,6 +117,9 @@ class PageReader(private val reader: LineReader, private val findBubbles: (Pixel
                     }
                 }
         }
+
+        private fun Box.holdsCenterOf(o: Box) =
+            (o.left + o.right) / 2 in left until right && (o.top + o.bottom) / 2 in top until bottom
 
         /** 這一行大部分在 [area] 裡。 */
         private fun covers(area: Box, line: TextBox): Boolean {
