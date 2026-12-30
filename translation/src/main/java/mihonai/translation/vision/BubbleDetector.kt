@@ -9,8 +9,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** 一頁上找到的東西：[bubbles] 是對話框，[texts] 是對話框裡文字的範圍。 */
-class Bubbles(val bubbles: List<Box>, val texts: List<Box>)
+/** 一頁上找到的東西：[bubbles] 是對話框，[texts] 是對話框裡文字的範圍，[freeTexts] 是對話框外面的字。 */
+class Bubbles(val bubbles: List<Box>, val texts: List<Box>, val freeTexts: List<Box> = emptyList())
 
 /**
  * 找出對話框在哪裡。模型是 ascon-bubble（YOLOX-tiny，Apache-2.0）：輸入一張 448×448 的圖，
@@ -25,7 +25,8 @@ internal class BubbleDetector(private val model: OcrModel) : AutoCloseable by mo
             candidates(image.rows(top, bottom)).map { Candidate(it.kind, it.score, it.box.shift(top)) }
         }
         val kept = suppress(found)
-        return Bubbles(kept.filter { it.kind == BUBBLE }.map { it.box }, kept.filter { it.kind == TEXT }.map { it.box })
+        fun boxes(kind: Int) = kept.filter { it.kind == kind }.map { it.box }
+        return Bubbles(boxes(BUBBLE), boxes(TEXT), boxes(FREE_TEXT))
     }
 
     private fun candidates(tile: Pixels): List<Candidate> {
@@ -81,6 +82,7 @@ internal class BubbleDetector(private val model: OcrModel) : AutoCloseable by mo
         private const val CLASSES = 5
         private const val BUBBLE = 0
         private const val TEXT = 1
+        private const val FREE_TEXT = 2
 
         // 模型吃的是 0～255 的原始顏色
         private val ZERO = FloatArray(3)

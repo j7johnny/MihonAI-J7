@@ -1,6 +1,7 @@
 package mihonai.translation.ocr
 
 import mihonai.translation.layout.Box
+import mihonai.translation.vision.BubbleDetector
 import mihonai.translation.vision.Bubbles
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -94,7 +95,13 @@ class PageReader(private val reader: LineReader, private val findBubbles: (Pixel
             }
                 .flatMap { (bubble, members) ->
                     val blocks = PaddleLayout.arrange(members).map { TextBlock(it.lines, bubble) }
-                    if (bubble == null) return@flatMap blocks
+                    // 圖畫的線條偶爾會被讀成一個字：對話框外面單獨一個字，偵測也說那裡沒有字，就不要
+                    if (bubble == null) {
+                        return@flatMap blocks.filter { block ->
+                            block.text.count { it.isLetter() } > 1 ||
+                                found.freeTexts.any { BubbleDetector.overlap(it, block.box) > 0.3f }
+                        }
+                    }
                     blocks.groupBy { block ->
                         val text = found.texts.filter { text -> block.lines.all { covers(text, it.box) } }
                             .minByOrNull { it.width * it.height }

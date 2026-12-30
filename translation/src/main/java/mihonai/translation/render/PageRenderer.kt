@@ -180,6 +180,8 @@ class PageRenderer {
                 for (ratio in WIDTHS) {
                     val layout = layout(size, (shape.bounds.width * ratio).toInt())
                     if (layout.height > shape.bounds.height) break
+                    // 標點不放在行首（例如「哎呀？」換行「！！」）
+                    if ((1 until layout.lineCount).any { text[layout.getLineStart(it)] in NOT_AT_START }) continue
                     for ((x, y) in anchors) {
                         val left = x - layout.width / 2f
                         val top = y - layout.height / 2f
@@ -216,6 +218,7 @@ class PageRenderer {
     }
 
     private companion object {
+        const val NOT_AT_START = "，。、！？：；…」』）!?,.:;)"
         const val MIN_TEXT_PX = 10f
         val WIDTHS = listOf(0.95f, 0.85f, 0.75f, 0.65f, 0.55f, 0.45f)
         const val BLACK = 0xFF000000.toInt()

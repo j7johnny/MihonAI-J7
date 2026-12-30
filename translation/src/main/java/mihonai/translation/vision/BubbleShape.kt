@@ -4,6 +4,7 @@ import mihonai.translation.layout.Box
 import mihonai.translation.ocr.Pixels
 import mihonai.translation.render.PageEraser
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * 對話框裡能寫字的範圍（真正的形狀，不是外框）：橢圓、雲朵、爆炸框都可以。
@@ -65,6 +66,49 @@ class BubbleShape private constructor(private val area: Box, inside: BooleanArra
         private const val MIN_INSIDE = 0.995f
 
         /**
+         * 辨識的框有時漏掉引號之類的一小筆，抹過之後會留在對話框裡。原文範圍附近、四周都是底色的小塊就是這種，塗掉。
+         * 離原文遠的（愛心、小圖案）不動。
+         */
+        private fun cleanLeftovers(image: Pixels, area: Box, inside: BooleanArray, text: Box, background: Int) {
+            val near = text.inflate(max(4, min(text.width, text.height) / 6)).clip(image.width, image.height)
+            val w = area.width
+            val seen = BooleanArray(inside.size)
+            for (start in inside.indices) {
+                if (inside[start] || seen[start]) continue
+                if (!near.has(area.left + start % w, area.top + start / w)) continue
+                val spot = arrayListOf(start)
+                seen[start] = true
+                var enclosed = true
+                var next = 0
+                while (next < spot.size) {
+                    val i = spot[next++]
+                    val x = i % w
+                    val y = i / w
+                    // 連到外面去的是框線或圖畫，不是殘留的筆畫
+                    if (x == 0 || y == 0 || x == w - 1 || y == area.height - 1 ||
+                        !near.has(area.left + x, area.top + y)
+                    ) {
+                        enclosed = false
+                        break
+                    }
+                    for (j in intArrayOf(i - 1, i + 1, i - w, i + w)) {
+                        if (!inside[j] && !seen[j]) {
+                            seen[j] = true
+                            spot += j
+                        }
+                    }
+                }
+                if (!enclosed) continue
+                for (i in spot) {
+                    inside[i] = true
+                    image.argb[(area.top + i / w) * image.width + area.left + i % w] = background
+                }
+            }
+        }
+
+        private fun Box.has(x: Int, y: Int) = x in left until right && y in top until bottom
+
+        /**
          * [text] 是原文的範圍（已經抹成 [background]），[bubble] 是偵測到的對話框，[others] 是其他文字，不能佔用。
          * 找不到時回傳 null。
          */
@@ -93,7 +137,7 @@ class BubbleShape private constructor(private val area: Box, inside: BooleanArra
             fun visit(x: Int, y: Int) {
                 val i = (y - area.top) * w + x - area.left
                 if (inside[i] || !PageEraser.near(image.argb[y * image.width + x], background)) return
-                if (others.any { x in it.left until it.right && y in it.top until it.bottom }) return
+                if (others.any { it.has(x, y) }) return
                 inside[i] = true
                 queue[size++] = i
             }
@@ -108,7 +152,9 @@ class BubbleShape private constructor(private val area: Box, inside: BooleanArra
                 if (y > area.top) visit(x, y - 1)
                 if (y < area.bottom - 1) visit(x, y + 1)
             }
-            return if (size == 0) null else BubbleShape(area, inside)
+            if (size == 0) return null
+            if (bubble != null) cleanLeftovers(image, area, inside, text, background)
+            return BubbleShape(area, inside)
         }
     }
 }

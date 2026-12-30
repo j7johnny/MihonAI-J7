@@ -79,9 +79,9 @@
     <string name="mihonai_collapse">Collapse</string>
     <string name="mihonai_header_page">Bubbles and artwork</string>
     <string name="mihonai_bubbles">Find speech bubbles with AI</string>
-    <string name="mihonai_bubbles_summary">Keeps the text of different bubbles apart and fits the translation to the shape of each bubble. Adds about 0.1 to 0.3 seconds per page. When off, text is grouped by distance.</string>
+    <string name="mihonai_bubbles_summary">Keeps the text of different bubbles apart and fits the translation to the shape of each bubble. Adds less than a second per page. When off, text is grouped by distance.</string>
     <string name="mihonai_repair">Restore artwork with AI</string>
-    <string name="mihonai_repair_summary">Redraws the picture behind removed sound effects. Only used for text on artwork, about 1 to 2 seconds per spot. When off, the area is filled with nearby colours.</string>
+    <string name="mihonai_repair_summary">Redraws the picture behind removed sound effects. Only used for text on artwork, a few seconds per spot. When off, the area is filled with nearby colours.</string>
     <string name="mihonai_peek">Show original</string>
     <string name="mihonai_peek_back">Show translation</string>
     <string name="mihonai_peek_short">原</string>

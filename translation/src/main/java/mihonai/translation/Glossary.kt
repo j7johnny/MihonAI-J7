@@ -27,12 +27,17 @@ data class Glossary(val terms: List<Term> = emptyList(), val seen: Map<String, I
 
         /** 後面接著稱呼的多半是人名。 */
         private val NAME = Regex(
-            "([一-龥々]{1,4}|[ァ-ヴー]{2,10})(?:さん|ちゃん|くん|さま|君|様|殿|氏|先輩|先生|隊長|部長|社長)",
+            "([一-龥々]{1,4}|(?<![ァ-ヴー])[ァ-ヴー]{2,14})(?:さん|ちゃん|くん|さま|君|様|殿|氏|先輩|先生|隊長|部長|社長)",
         )
+
+        /** 片假名後面停頓或驚嘆，多半是在叫人。同一個音重複的是狀聲詞。 */
+        private val CALLED = Regex("(?<![ァ-ヴー])([ァ-ヴー]{3,14})(?=[！!、…])")
+        private val SOUND = Regex("(.{1,3})\\1+[ッー]*")
         private val NOT_NAMES = setOf("皆", "お客", "客", "神", "奥", "兄", "姉", "父", "母", "爺", "婆", "王", "姫", "諸", "貴")
 
-        internal fun names(texts: List<String>): List<String> =
-            texts.flatMap { NAME.findAll(it).map { match -> match.groupValues[1] } }.filter { it !in NOT_NAMES }
+        internal fun names(texts: List<String>): List<String> = texts.flatMap { text ->
+            (NAME.findAll(text) + CALLED.findAll(text)).map { it.groupValues[1] }.distinct()
+        }.filter { it !in NOT_NAMES && !SOUND.matches(it) }
     }
 }
 

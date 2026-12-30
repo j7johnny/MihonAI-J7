@@ -64,6 +64,20 @@ class BubbleTest {
     }
 
     @Test
+    fun `strokes missed next to the text are cleaned but the outline stays`() {
+        val page = ellipse()
+        fun spot(x: Int, y: Int) = (0..4).forEach { page.argb[(y + it) * 300 + x] = black }
+        spot(115, 200)
+        spot(80, 200) // 離原文遠的小圖案
+
+        BubbleShape.find(page, text, white, Box(50, 50, 250, 350), emptyList())
+
+        page.argb[202 * 300 + 115] shouldBe white
+        page.argb[202 * 300 + 80] shouldBe black
+        page.argb[200 * 300 + 51] shouldBe black
+    }
+
+    @Test
     fun `columns fit inside the outline and use more room than a rectangle would`() {
         val shape = BubbleShape.find(ellipse(), text, white, Box(50, 50, 250, 350), emptyList()).shouldNotBeNull()
         val cells = VerticalText.cells("你這傢伙到底在說什麼啊，我怎麼可能會知道那種事情！快點給我滾出去")

@@ -79,6 +79,19 @@ class PageReaderTest {
     }
 
     @Test
+    fun `a single character outside any bubble needs the detector to agree`() {
+        val stray = OcrLine("分", box(500, 500, 540, 540), 1f, false)
+        val sound = OcrLine("轟", box(800, 500, 900, 600), 1f, false)
+        val narration = OcrLine("その頃", box(100, 900, 140, 1050), 1f, true)
+
+        PageReader.group(
+            listOf(stray, sound, narration),
+            Bubbles(emptyList(), emptyList(), listOf(Box(790, 490, 910, 610))),
+        )
+            .map { it.text }.toSet() shouldBe setOf("轟", "その頃")
+    }
+
+    @Test
     fun `lines cut by a tile edge are left to the neighbouring tile`() {
         val found = listOf(box(0, 0, 20, 100), box(0, 300, 20, 400))
         PageReader.shifted(found, { it }, 1000, 200, 700) { _, moved -> moved }.map { it.top } shouldBe listOf(500f)

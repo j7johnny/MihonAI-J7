@@ -79,9 +79,9 @@
     <string name="mihonai_collapse">收合</string>
     <string name="mihonai_header_page">對話框與背景</string>
     <string name="mihonai_bubbles">用 AI 找出對話框</string>
-    <string name="mihonai_bubbles_summary">不同對話框的字不會混在一起，譯文會照對話框的形狀排。每頁多花約 0.1～0.3 秒；關掉時改用字的距離判斷。</string>
+    <string name="mihonai_bubbles_summary">不同對話框的字不會混在一起，譯文會照對話框的形狀排。每頁多花不到一秒；關掉時改用字的距離判斷。</string>
     <string name="mihonai_repair">用 AI 修補背景</string>
-    <string name="mihonai_repair_summary">狀聲詞抹掉後，把後面的圖畫補回來。只用在畫面上的字，每一處多花約 1～2 秒；關掉時改用四周的顏色填滿。</string>
+    <string name="mihonai_repair_summary">狀聲詞抹掉後，把後面的圖畫補回來。只用在畫面上的字，每一處多花幾秒；關掉時改用四周的顏色填滿。</string>
     <string name="mihonai_peek">看原文</string>
     <string name="mihonai_peek_back">看譯文</string>
     <string name="mihonai_peek_short">原</string>

@@ -140,7 +140,9 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 TAG,
                 "${wanted.size} blocks: OCR ${read - started} ms, LLM ${SystemClock.elapsedRealtime() - read} ms",
             )
-            val translated = wanted.zip(targets) { block, target ->
+            // 模型照抄的（英文招牌、記號）不用重畫，保留原圖比較好看
+            val changed = wanted.zip(targets).filter { (block, target) -> normalized(target) != normalized(block.text) }
+            val translated = changed.map { (block, target) ->
                 TranslatedBlock(
                     source = block.text,
                     target = toTaiwan(target, terms),
@@ -383,6 +385,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         }
 
         internal fun isKana(c: Char) = c in '\u3041'..'\u3096' || c in '\u30A1'..'\u30FA'
+
+        private fun normalized(text: String) = text.filter { it.isLetterOrDigit() }.lowercase()
 
         /** 頁碼、單獨的標點、只有一個假名的狀聲詞碎片不翻。 */
         internal fun isWorthTranslating(text: String): Boolean {
