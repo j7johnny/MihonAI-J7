@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   pages:
@@ -81,4 +82,48 @@ jobs:
         with:
           name: part${{ matrix.part }}
           path: part${{ matrix.part }}.cms
+          retention-days: 3
+
+  e2e:
+    needs: pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v5
+        with:
+          path: pages
+          key: lab-pages-v1
+          fail-on-cache-miss: true
+      - name: Get the app and the translation model
+        run: |
+          for i in $(seq 90); do
+            read -r id result <<< "$(gh run list -w MihonAI -c c5deedc2f5efcbb19983a7bad171f0d887a1ac71 -L 1 --json databaseId,conclusion -q '.[0]|"\(.databaseId) \(.conclusion)"')"
+            [ "$result" = success ] && break; [ "$result" = failure ] && exit 1; sleep 20
+          done
+          gh run download "$id" -n mihonai-x86_64 -D apk; ls apk; mkdir m
+          curl -sSfL -o m/plamo-3-translate-0.8b-Q4_K_M.gguf https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF/resolve/437115d67f543bcf630eac1cdc0735f8cdee4b2e/plamo-3-translate-0.8b-Q4_K_M.gguf
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 6144M
+          disk-size: 8192M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 -u lab/e2e.py
+      - if: always()
+        run: tar czf out.tgz out && openssl cms -encrypt -binary -aes256 -outform DER -in out.tgz -out e2e.cms lab/cert.pem
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e
+          path: e2e.cms
           retention-days: 3
