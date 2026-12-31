@@ -70,7 +70,7 @@
     <string name="mihonai_downloads_progress">第 %1$d／%2$d 頁，還有 %3$d 話</string>
     <string name="mihonai_downloads_waiting">%1$d 話等待中</string>
     <string name="mihonai_downloads_cooling">手機太熱，暫停一下</string>
-    <string name="mihonai_not_ready">請先安裝文字辨識和翻譯模型</string>
+    <string name="mihonai_not_ready">請先到「AI 翻譯」設定下載%1$s用的文字辨識和翻譯模型</string>
     <string name="mihonai_channel">翻譯已下載的章節</string>
     <string name="mihonai_npu_problem">有一部分改用處理器：%1$s</string>
     <string name="mihonai_model_ocr_mlkit">包在 App 裡，不用下載。橫排很準；直排比較容易認錯字，也幾乎讀不到狀聲詞，漫畫建議用 PP-OCRv6 Manga。</string>
@@ -110,4 +110,14 @@
     <string name="mihonai_npu_taken">這次開 App 已經用 NPU 辨識文字，重新開啟 App 後翻譯才會用 NPU</string>
     <string name="mihonai_npu_copied">已複製 NPU 的診斷資訊</string>
     <string name="mihonai_npu_tap">點一下複製診斷資訊</string>
+    <string name="mihonai_header_language">語言</string>
+    <string name="mihonai_language">原文的語言</string>
+    <string name="mihonai_language_summary">自動：照漫畫來源（擴充套件）標示的語言。來源標示成多國語言，或是本機的檔案時當作日文；不是日文的話請自己選。</string>
+    <string name="mihonai_language_auto">自動</string>
+    <string name="mihonai_language_ja">日文</string>
+    <string name="mihonai_language_ko">韓文</string>
+    <string name="mihonai_language_en">英文</string>
+    <string name="mihonai_language_models">每個語言各選各的模型，下面是這個語言的</string>
+    <string name="mihonai_missing">還沒下載%1$s的模型</string>
+    <string name="mihonai_model_ocr_korean">韓文專用，也讀得到英文字母和數字。還沒在手機上實測過。</string>
 </resources>

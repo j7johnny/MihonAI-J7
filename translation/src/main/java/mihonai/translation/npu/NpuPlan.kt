@@ -39,6 +39,15 @@ internal object NpuPlan {
     fun fits(bytes: Long, availableBytes: Long): Boolean =
         !isBig(bytes) || availableBytes >= (bytes + EXTRA_BYTES) * 0.85
 
+    /**
+     * NPU 是不是給日文的文字辨識用。翻譯和文字辨識不能一起放上 NPU（見 [Npu.claim]），翻譯花的時間多得多，
+     * 所以日文的翻譯模型（[japaneseModel]）能上 NPU 就給翻譯；不能上時才給文字辨識（要是 PP-OCR：[paddle]）。
+     * 給了文字辨識之後，其他語言的翻譯也不去搶，改用 CPU：誰用 NPU 才不會看哪個語言的漫畫先打開。
+     * [japaneseReady]：日文的模型還沒裝好時沒有人要跟翻譯搶。
+     */
+    fun ocrOwnsNpu(japaneseReady: Boolean, enabled: Boolean, paddle: Boolean, japaneseModel: String): Boolean =
+        japaneseReady && enabled && paddle && !supportsFormat(japaneseModel)
+
     /** NPU 不會算 IQ4_XS 這類壓縮格式，硬放上去幾乎每一步都會退回 CPU。 */
     fun supportsFormat(fileName: String): Boolean = !IQ_FORMAT.containsMatchIn(fileName)
 

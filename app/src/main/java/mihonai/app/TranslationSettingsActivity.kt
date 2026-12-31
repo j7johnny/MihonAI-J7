@@ -14,12 +14,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -33,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +60,7 @@ import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.KeyboardArrowDown
 import mihonai.translation.NotEnoughMemoryException
 import mihonai.translation.R
+import mihonai.translation.SourceLanguage
 import mihonai.translation.model.ModelCatalog
 import mihonai.translation.model.ModelManager
 import mihonai.translation.model.ModelSpec
@@ -73,6 +79,7 @@ class TranslationSettingsActivity : BaseActivity() {
         registerSecureActivity(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        val language = SourceLanguage.entries.firstOrNull { it.code == intent.getStringExtra(EXTRA_LANGUAGE) }
         setComposeContent {
             Scaffold(
                 topBar = {
@@ -84,24 +91,29 @@ class TranslationSettingsActivity : BaseActivity() {
                 },
             ) { padding ->
                 Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(padding)) {
-                    TranslationSettings()
+                    TranslationSettings(language)
                 }
             }
         }
     }
 
     companion object {
-        fun newIntent(context: Context) = Intent(context, TranslationSettingsActivity::class.java)
+        private const val EXTRA_LANGUAGE = "language"
+
+        /** [language]：一打開就列出這個語言的模型（例如從閱讀器來下載缺的模型）。 */
+        fun newIntent(context: Context, language: SourceLanguage? = null): Intent =
+            Intent(context, TranslationSettingsActivity::class.java).putExtra(EXTRA_LANGUAGE, language?.code)
     }
 }
 
 @Composable
-private fun TranslationSettings() {
+private fun TranslationSettings(language: SourceLanguage?) {
     val engine = ReaderTranslation.engine
     val settings = engine.settings
     val enabled by settings.enabled.collectAsState()
-    val model by settings.model.collectAsState()
-    val ocr by settings.ocr.collectAsState()
+    val sourceLanguage by settings.sourceLanguage.collectAsState()
+    // 每個語言各選各的模型：下面的兩份清單現在是哪個語言的
+    var editing by rememberSaveable { mutableStateOf(language ?: sourceLanguage ?: SourceLanguage.JAPANESE) }
     val rereadVertical by settings.rereadVertical.collectAsState()
     val useNpu by settings.useNpu.collectAsState()
     val npuState by engine.npu.state.collectAsState()
@@ -170,7 +182,7 @@ private fun TranslationSettings() {
         modifier = if (hasDiagnostics) {
             Modifier.clickable {
                 val text = "${Build.MODEL} / ${engine.npu.chip} / Android ${Build.VERSION.SDK_INT} / " +
-                    "${model.id}\n$npuState\n$npuProblem\n\n${engine.npu.log}"
+                    "${settings.model(editing).value.id}\n$npuState\n$npuProblem\n\n${engine.npu.log}"
                 context.getSystemService<ClipboardManager>()!!.setPrimaryClip(ClipData.newPlainText("NPU", text))
                 toast(R.string.mihonai_npu_copied)
             }
@@ -180,29 +192,59 @@ private fun TranslationSettings() {
         onChange = settings::setUseNpu,
     )
 
-    Header(R.string.mihonai_header_ocr)
-    ModelPicker(ModelCatalog.ocrs, ocr, states, engine.models) {
-        settings.setOcr(it)
-        ReaderTranslation.onSettingsChanged()
-    }
-    if (ocr == ModelCatalog.mlKitOcr) {
-        SwitchItem(
-            R.string.mihonai_reread,
-            stringResource(
-                if (detectBubbles) R.string.mihonai_reread_summary else R.string.mihonai_reread_needs_bubbles,
-            ),
-            checked = rereadVertical && detectBubbles,
-            enabled = detectBubbles,
-        ) {
-            settings.setRereadVertical(it)
+    Header(R.string.mihonai_header_language)
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.mihonai_language)) },
+        supportingContent = {
+            Column {
+                Text(stringResource(R.string.mihonai_language_summary))
+                Choices(
+                    options = listOf(null) + SourceLanguage.entries,
+                    selected = sourceLanguage,
+                    label = { it?.label ?: R.string.mihonai_language_auto },
+                ) {
+                    settings.setSourceLanguage(it)
+                    // 指定了語言，多半接著就是要選它的模型
+                    if (it != null) editing = it
+                    ReaderTranslation.onSettingsChanged()
+                }
+            }
+        },
+    )
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.mihonai_language_models)) },
+        supportingContent = { Choices(SourceLanguage.entries, editing, { it.label }) { editing = it } },
+    )
+
+    // 換語言時整段重來，不然有一瞬間會拿上一個語言選的模型去配這個語言的清單
+    key(editing) {
+        val ocr by settings.ocr(editing).collectAsState()
+        val model by settings.model(editing).collectAsState()
+
+        Header(R.string.mihonai_header_ocr)
+        ModelPicker(ModelCatalog.ocrs.filter { it.supports(editing) }, ocr, states, engine.models) {
+            settings.setOcr(editing, it)
             ReaderTranslation.onSettingsChanged()
         }
-    }
+        if (ocr == ModelCatalog.mlKitOcr) {
+            SwitchItem(
+                R.string.mihonai_reread,
+                stringResource(
+                    if (detectBubbles) R.string.mihonai_reread_summary else R.string.mihonai_reread_needs_bubbles,
+                ),
+                checked = rereadVertical && detectBubbles,
+                enabled = detectBubbles,
+            ) {
+                settings.setRereadVertical(it)
+                ReaderTranslation.onSettingsChanged()
+            }
+        }
 
-    Header(R.string.mihonai_header_llm)
-    ModelPicker(ModelCatalog.llms, model, states, engine.models) {
-        settings.setModel(it)
-        ReaderTranslation.onSettingsChanged()
+        Header(R.string.mihonai_header_llm)
+        ModelPicker(ModelCatalog.llms.filter { it.supports(editing) }, model, states, engine.models) {
+            settings.setModel(editing, it)
+            ReaderTranslation.onSettingsChanged()
+        }
     }
     ListItem(
         modifier = Modifier.clickable { context.startActivity(GlossaryActivity.newIntent(context)) },
@@ -295,6 +337,23 @@ private fun Header(title: Int) {
     )
 }
 
+/** 一排選項，只能選一個。 */
+@Composable
+private fun <T> Choices(options: List<T>, selected: T, label: (T) -> Int, onSelect: (T) -> Unit) {
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (option in options) {
+            FilterChip(
+                selected = option == selected,
+                onClick = { onSelect(option) },
+                label = { Text(stringResource(label(option))) },
+            )
+        }
+    }
+}
+
 /** 平常只顯示選擇中的模型，點右邊的箭頭才列出全部。 */
 @Composable
 private fun <T : ModelSpec> ModelPicker(
@@ -307,6 +366,8 @@ private fun <T : ModelSpec> ModelPicker(
     var expanded by rememberSaveable { mutableStateOf(false) }
     val others = specs.filter { it.id != selected.id }
     ModelItem(selected, states[selected.id], models, selected = true) { expanded = !expanded }
+    // 只有一個可以選（例如韓文的文字辨識）
+    if (others.isEmpty()) return
     AnimatedVisibility(expanded) {
         Column {
             for (spec in others) {

@@ -13,6 +13,7 @@ import mihonai.translation.llm.Term
 import mihonai.translation.llm.TextGenerator
 import mihonai.translation.llm.TranslatedLine
 import org.junit.jupiter.api.Test
+import java.security.MessageDigest
 
 class PromptFormatTest {
 
@@ -118,6 +119,120 @@ class PromptFormatTest {
             // 這一頁沒有出現的名字不用放
             prompt shouldNotContain "阿健"
         }
+    }
+
+    @Test
+    fun `japanese prompts are the same as before other languages were added`() {
+        val terms = listOf(Term("美咲", "美咲子"))
+        val prompts = PromptFormat.entries.flatMap { format ->
+            listOf(
+                format.prompt(listOf("行くぞ、美咲！", "待って"), history, terms),
+                format.prompt(listOf("行くぞ"), emptyList()),
+                format.prompt(listOf("待って"), history),
+                format.prompt(listOf("行くぞ", "待って", "美咲"), emptyList(), terms),
+            )
+        }
+        val digest = MessageDigest.getInstance("SHA-256").digest(prompts.joinToString("\u0000").toByteArray())
+
+        // 加入韓文、英文之前算出來的：日文的提示一個字都不能變，不然舊的譯文和模型的表現都會跟著變
+        digest.joinToString("") { "%02x".format(it) } shouldBe
+            "1101de0d478231c838c69d9762f4f7b6a5330b123a28e3489f336f5253f2e213"
+    }
+
+    @Test
+    fun `formats that name the source language follow it`() {
+        val korean = listOf(TranslatedLine("안녕", "你好"))
+        PromptFormat.PLAMO.prompt(listOf("어디 가?", "기다려"), korean, source = SourceLanguage.KOREAN) shouldBe
+            "<|plamo:tag|>dataset<|plamo:msg|>translation<|plamo:tag|>context<|plamo:msg|>안녕" +
+            "<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>ko<|plamo:msg|>어디 가?\n기다려" +
+            "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>zh-hant<|plamo:msg|>"
+        PromptFormat.PLAMO.prompt(listOf("Wait!"), emptyList(), source = SourceLanguage.ENGLISH) shouldContain
+            "<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>en<|plamo:msg|>Wait!"
+        // 沒有指定就是日文，和以前一模一樣
+        PromptFormat.PLAMO.prompt(listOf("行くぞ"), emptyList()) shouldBe
+            "<|plamo:tag|>dataset<|plamo:msg|>translation" +
+            "<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>ja<|plamo:msg|>行くぞ" +
+            "<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>zh-hant<|plamo:msg|>"
+
+        fun gemma(source: String, code: String, text: String) = "<start_of_turn>user\n" +
+            "You are a professional $source ($code) to Chinese (zh-TW) translator. " +
+            "Your goal is to accurately convey the meaning and nuances of the original $source text " +
+            "while adhering to Chinese grammar, vocabulary, and cultural sensitivities.\n" +
+            "Produce only the Chinese translation, without any additional explanations or commentary. " +
+            "Please translate the following $source text into Chinese:\n\n\n" +
+            "$text<end_of_turn>\n<start_of_turn>model\n"
+        PromptFormat.TRANSLATE_GEMMA.prompt(listOf("行くぞ"), emptyList()) shouldBe gemma("Japanese", "ja", "行くぞ")
+        PromptFormat.TRANSLATE_GEMMA.prompt(listOf("Wait!"), emptyList(), source = SourceLanguage.ENGLISH) shouldBe
+            gemma("English", "en", "Wait!")
+        PromptFormat.TRANSLATE_GEMMA.prompt(listOf("기다려"), emptyList(), source = SourceLanguage.KOREAN) shouldBe
+            gemma("Korean", "ko", "기다려")
+    }
+
+    @Test
+    fun `only japanese-only models refuse other languages and the rest keep their prompt`() {
+        for (format in PromptFormat.entries) {
+            format.supports(SourceLanguage.JAPANESE) shouldBe true
+            val japaneseOnly = format == PromptFormat.GALTRANSL || format == PromptFormat.SAKURA
+            format.supports(SourceLanguage.KOREAN) shouldBe !japaneseOnly
+            format.supports(SourceLanguage.ENGLISH) shouldBe !japaneseOnly
+            if (format == PromptFormat.PLAMO || format == PromptFormat.TRANSLATE_GEMMA) continue
+            // 提示裡沒有寫原文是什麼語言的，換語言也不用改
+            val lines = listOf("WAIT, JOHN!", "어디 가?")
+            format.prompt(lines, history, source = SourceLanguage.ENGLISH) shouldBe format.prompt(lines, history)
+        }
+    }
+
+    @Test
+    fun `english names are only replaced as whole words`() {
+        val terms = listOf(Term("ED", "艾德"), Term("健太", "阿健"))
+        // 提示格式沒有放對照表的地方：直接換掉原文裡的名字
+        PromptFormat.PLAMO.prompt(listOf("ED WANTED IT"), emptyList(), terms, SourceLanguage.ENGLISH) shouldContain
+            "<|plamo:msg|>艾德 WANTED IT<|plamo:tag|>"
+        PromptFormat.PLAMO.prompt(listOf("HE WANTED IT"), emptyList(), terms, SourceLanguage.ENGLISH) shouldContain
+            "<|plamo:msg|>HE WANTED IT<|plamo:tag|>"
+        // 有放對照表的格式：沒有出現這個名字就不放
+        PromptFormat.HY_MT3.prompt(listOf("HE WANTED IT"), emptyList(), terms, SourceLanguage.ENGLISH) shouldNotContain
+            "艾德"
+        PromptFormat.HY_MT3.prompt(listOf("WAIT, ED!"), emptyList(), terms, SourceLanguage.ENGLISH) shouldContain
+            "ED 翻译成 艾德"
+        // 日文照舊照字面換
+        PromptFormat.PLAMO.prompt(listOf("健太くんWANTED"), emptyList(), terms) shouldContain "阿健くんWANT艾德"
+    }
+
+    @Test
+    fun `english gets more characters in a batch and japanese batches stay the same`() {
+        val bubbles = List(12) { "x".repeat(70) }
+
+        // 日文、韓文：一次最多 400 個字
+        LocalLlm.batches(bubbles, 12).map { it.size } shouldContainExactly listOf(5, 5, 2)
+        LocalLlm.batches(bubbles, 12, SourceLanguage.JAPANESE.batchChars) shouldBe LocalLlm.batches(bubbles, 12)
+        LocalLlm.batches(bubbles, 12, SourceLanguage.KOREAN.batchChars) shouldBe LocalLlm.batches(bubbles, 12)
+        // 英文一句話的字母多得多，同樣一頁要能一起翻
+        LocalLlm.batches(bubbles, 12, SourceLanguage.ENGLISH.batchChars).map { it.size } shouldContainExactly listOf(12)
+        LocalLlm.batches(bubbles + bubbles, 12, SourceLanguage.ENGLISH.batchChars).all { batch ->
+            batch.sumOf { it.length } <= 1200
+        } shouldBe true
+    }
+
+    @Test
+    fun `the source language reaches the prompt and decides the batch size`(): Unit = runBlocking {
+        val prompts = ArrayList<String>()
+        val generator = object : TextGenerator {
+            override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
+                prompts += prompt
+                return List(prompt.substringAfter("en<|plamo:msg|>").substringBefore("<|plamo:tag|>").lines().size) {
+                    "第 ${it + 1} 句"
+                }.joinToString("\n")
+            }
+
+            override fun close() = Unit
+        }
+        val bubbles = List(8) { "THIS IS LINE NUMBER ${it + 1} OF A RATHER TALKATIVE PAGE OF AN ENGLISH COMIC!" }
+
+        LocalLlm(generator, PromptFormat.PLAMO).translate(bubbles, source = SourceLanguage.ENGLISH).size shouldBe 8
+        // 一次翻完；照日文的上限會被切成兩次
+        prompts.size shouldBe 1
+        prompts.single() shouldContain "lang<|plamo:val|>en<|plamo:msg|>THIS IS LINE NUMBER 1"
     }
 
     @Test

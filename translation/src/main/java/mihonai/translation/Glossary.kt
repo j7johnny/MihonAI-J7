@@ -25,9 +25,10 @@ data class Glossary(
         get() = seen.entries.filter { (name, count) -> count > 0 && terms.none { it.source == name } }
             .sortedByDescending { it.value }.map { it.key }.take(MAX_SUGGESTIONS)
 
-    /** 這些原文用得到的對照。長的在前：「美咲子」不能先被「美咲」換掉。 */
-    fun matching(sources: List<String>): List<Term> =
-        terms.filter { term -> sources.any { term.source in it } }.sortedByDescending { it.source.length }
+    /** 這些原文用得到的對照。長的在前：「美咲子」不能先被「美咲」換掉。怎樣算出現要看語言（見 [SourceLanguage.has]）。 */
+    fun matching(sources: List<String>, language: SourceLanguage = SourceLanguage.JAPANESE): List<Term> =
+        terms.filter { term -> sources.any { language.has(it, term.source) } }
+            .sortedByDescending { it.source.length }
 
     companion object {
         private const val MAX_SUGGESTIONS = 30
@@ -42,9 +43,13 @@ data class Glossary(
         private val SOUND = Regex("(.{1,3})\\1+[ッー]*")
         private val NOT_NAMES = setOf("皆", "お客", "客", "神", "奥", "兄", "姉", "父", "母", "爺", "婆", "王", "姫", "諸", "貴")
 
-        internal fun names(texts: List<String>): List<String> = texts.flatMap { text ->
-            (NAME.findAll(text) + CALLED.findAll(text)).map { it.groupValues[1] }.distinct()
-        }.filter { it !in NOT_NAMES && !SOUND.matches(it) }
+        /** 只認得日文的稱呼和片假名，其他語言不猜（對照表仍然可以自己寫）。 */
+        internal fun names(texts: List<String>, language: SourceLanguage = SourceLanguage.JAPANESE): List<String> {
+            if (language != SourceLanguage.JAPANESE) return emptyList()
+            return texts.flatMap { text ->
+                (NAME.findAll(text) + CALLED.findAll(text)).map { it.groupValues[1] }.distinct()
+            }.filter { it !in NOT_NAMES && !SOUND.matches(it) }
+        }
     }
 }
 
@@ -73,8 +78,8 @@ class GlossaryStore(context: Context) {
     /** 不要再建議這個字。 */
     fun dismiss(manga: Long, name: String) = change(manga) { it.copy(seen = it.seen + (name to IGNORED)) }
 
-    internal fun observe(manga: Long, texts: List<String>) {
-        val names = Glossary.names(texts)
+    internal fun observe(manga: Long, texts: List<String>, language: SourceLanguage) {
+        val names = Glossary.names(texts, language)
         if (names.isEmpty() && get(manga).value.translated) return
         change(manga) { glossary ->
             val seen = names.fold(glossary.seen) { seen, name -> seen + (name to (seen[name] ?: 0) + 1) }

@@ -1,5 +1,6 @@
 package mihonai.translation.ocr
 
+import mihonai.translation.SourceLanguage
 import mihonai.translation.layout.Box
 import mihonai.translation.vision.BubbleDetector
 import mihonai.translation.vision.Bubbles
@@ -21,13 +22,10 @@ class TextBlock(val lines: List<OcrLine>, val bubble: Box? = null) {
     /** 每一行的四角：x0, y0, x1, y1…。 */
     val corners: List<List<Float>>
         get() = lines.map { line -> List(8) { if (it % 2 == 0) line.box.xs[it / 2] else line.box.ys[it / 2] } }
-    val text: String = lines.fold("") { joined, line ->
-        // 英文等用空格分詞的文字，換行處要補空格；日文、中文直接相連
-        val space = joined.lastOrNull().isLatin() && line.text.firstOrNull().isLatin()
-        if (space) "$joined ${line.text}" else joined + line.text
-    }
+    val text: String = text(SourceLanguage.JAPANESE)
 
-    private fun Char?.isLatin() = this != null && code < 0x250 && !isWhitespace()
+    /** 幾行接成一句。怎麼接要看原文的語言（見 [SourceLanguage.join]）。 */
+    fun text(language: SourceLanguage): String = language.join(lines.map { it.text })
 }
 
 /** 一行一行讀出圖上的字（座標是圖上的像素）。 */

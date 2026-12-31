@@ -2,6 +2,7 @@ package mihonai.translation.model
 
 import androidx.annotation.StringRes
 import mihonai.translation.R
+import mihonai.translation.SourceLanguage
 import mihonai.translation.llm.PromptFormat
 import mihonai.translation.ocr.PaddleParams
 
@@ -15,6 +16,9 @@ sealed interface ModelSpec {
     val description: Int
     val files: List<ModelFile>
     val totalSize: Long get() = files.sumOf { it.size }
+
+    /** 讀得懂（文字辨識）或會翻（翻譯模型）這個語言。 */
+    fun supports(language: SourceLanguage): Boolean
 }
 
 data class OcrSpec(
@@ -24,8 +28,11 @@ data class OcrSpec(
     @StringRes override val description: Int,
     /** PP-OCR 的檔案；null 是包在 App 裡、不用下載的 ML Kit。 */
     val paddle: PaddleSpec?,
+    /** 字表裡有哪些語言的字。 */
+    val languages: Set<SourceLanguage> = setOf(SourceLanguage.JAPANESE, SourceLanguage.ENGLISH),
 ) : ModelSpec {
     override val files get() = paddle?.run { listOf(detection, recognition, keys) }.orEmpty()
+    override fun supports(language: SourceLanguage) = language in languages
 }
 
 class PaddleSpec(
@@ -46,6 +53,7 @@ data class LlmSpec(
     val minimumRam: Long,
 ) : ModelSpec {
     override val files get() = listOf(file)
+    override fun supports(language: SourceLanguage) = format.supports(language)
 }
 
 /**
@@ -131,15 +139,56 @@ object ModelCatalog {
         ),
     )
 
+    /**
+     * PaddleOCR 的韓文辨識：字表有 11,172 個韓文音節、英文字母和數字，沒有日文和漢字。
+     * 找字用 PaddleOCR 自己拿來配它的 PP-OCRv5 mobile。檔案不和別的模型共用：下載、刪除才不會互相影響。
+     */
+    val koreanOcr = OcrSpec(
+        id = "pp-ocrv5-korean",
+        name = "PP-OCRv5 Korean",
+        license = "Apache-2.0",
+        description = R.string.mihonai_model_ocr_korean,
+        paddle = PaddleSpec(
+            detection = file(
+                "PaddlePaddle/PP-OCRv5_mobile_det_onnx",
+                "e6f4fa85f00e168c862bc462aebca69eef9b3d3d",
+                "inference.onnx",
+                4_826_518,
+                "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d",
+                "ppocrv5_mobile_det.onnx",
+            ),
+            recognition = file(
+                "PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx",
+                "5c6f574b8e2230adf4287b33e736d71b9fabd28e",
+                "inference.onnx",
+                13_418_787,
+                "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08",
+                "ppocrv5_korean_rec.onnx",
+            ),
+            keys = file(
+                "PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx",
+                "5c6f574b8e2230adf4287b33e736d71b9fabd28e",
+                "inference.yml",
+                96_039,
+                "f757fa1c40e99edcf27e9cce879b93eb2a51fa46f5ef39095689b8c37dd75998",
+                "ppocrv5_korean_rec.yml",
+            ),
+            params = PaddleParams.V5,
+        ),
+        languages = setOf(SourceLanguage.KOREAN),
+    )
+
     val mlKitOcr = OcrSpec(
         id = "ml-kit",
         name = "Google ML Kit",
         license = "ML Kit Terms",
         description = R.string.mihonai_model_ocr_mlkit,
         paddle = null,
+        // App 裡只包了日文的辨識器
+        languages = setOf(SourceLanguage.JAPANESE),
     )
 
-    val ocrs = listOf(mangaOcr, smallOcr, mlKitOcr)
+    val ocrs = listOf(mangaOcr, smallOcr, koreanOcr, mlKitOcr)
 
     private val galTransl = LlmSpec(
         id = "galtransl-v4-4b",
@@ -380,6 +429,26 @@ object ModelCatalog {
     )
     val all: List<ModelSpec> = ocrs + llms
 
-    fun ocr(id: String): OcrSpec = ocrs.firstOrNull { it.id == id } ?: mangaOcr
-    fun llm(id: String): LlmSpec = llms.firstOrNull { it.id == id } ?: galTransl
+    /** [id] 沒有這個模型、或它不會 [language] 時，用那個語言的預設。 */
+    fun ocr(id: String, language: SourceLanguage = SourceLanguage.JAPANESE): OcrSpec =
+        ocrs.firstOrNull { it.id == id && it.supports(language) } ?: when (language) {
+            SourceLanguage.JAPANESE -> mangaOcr
+            SourceLanguage.KOREAN -> koreanOcr
+            SourceLanguage.ENGLISH -> smallOcr
+        }
+
+    fun llm(id: String, language: SourceLanguage = SourceLanguage.JAPANESE): LlmSpec =
+        llms.firstOrNull { it.id == id && it.supports(language) }
+            ?: if (language == SourceLanguage.JAPANESE) galTransl else hyMt3
+
+    /**
+     * [language] 用哪個文字辨識。[id]：使用者替這個語言選的；還沒選過（null）就跟著日文選的 [japanese]，
+     * 它不會這個語言時才用這個語言的預設。這樣升級前就用同一組模型看英文漫畫的人，升級後不用重新設定。
+     */
+    fun ocr(id: String?, language: SourceLanguage, japanese: OcrSpec): OcrSpec =
+        if (id != null) ocr(id, language) else japanese.takeIf { it.supports(language) } ?: ocr("", language)
+
+    /** 翻譯模型的規則和 [ocr] 相同。 */
+    fun llm(id: String?, language: SourceLanguage, japanese: LlmSpec): LlmSpec =
+        if (id != null) llm(id, language) else japanese.takeIf { it.supports(language) } ?: llm("", language)
 }

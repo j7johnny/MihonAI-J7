@@ -29,6 +29,12 @@ data class PaddleParams(
         /** PaddlePaddle 官方的 PP-OCRv6 small（數字來自模型附的 inference.yml）。 */
         val STOCK = PaddleParams()
 
+        /**
+         * PaddlePaddle 官方的 PP-OCRv5 mobile（thresh 0.3、box_thresh 0.6、unclip 1.5 來自模型附的 inference.yml）。
+         * 長邊的上限沿用 [STOCK] 的 1600，沒有用 yml 的 resize_long 960；哪個比較好還沒在手機上比較過。
+         */
+        val V5 = PaddleParams(thresh = 0.3f, boxThresh = 0.6f, unclip = 1.5f)
+
         /** Kellenok 的 PP-OCRv6_manga（數字來自模型說明：thresh 0.15、box_thresh 0.25、unclip 1.5、長邊 960）。 */
         val MANGA = PaddleParams(detMaxSide = 960, stripBudget = true, thresh = 0.15f, boxThresh = 0.25f, unclip = 1.5f)
     }
