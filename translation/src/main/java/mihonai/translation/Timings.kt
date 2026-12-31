@@ -50,6 +50,10 @@ data class PageTiming(
     var ahead: Boolean = false,
     var cached: Boolean = false,
     var abandoned: Boolean = false,
+    /** 開始翻這一頁之前，為了降溫休息了多久（見 HeatGovernor）。 */
+    var restMs: Long = 0,
+    /** 翻完這一頁時的電池溫度（攝氏）。 */
+    var batteryC: Float? = null,
     var pipelineStart: Long? = null,
     var pipelineEnd: Long? = null,
 ) {
@@ -66,7 +70,8 @@ data class PageTiming(
             "tokensPerSec=${decimal(rate(generatedTokens + estimatedTokens, generationMs))} " +
             "renderMs=$renderMs encodeMs=$encodeMs outputBytes=$outputBytes " +
             "repairMs=${repairMs ?: "-"} patches=$patches " +
-            "waitMs=${waitMs ?: "-"} ahead=$ahead cached=$cached abandoned=$abandoned background=$background"
+            "waitMs=${waitMs ?: "-"} ahead=$ahead cached=$cached abandoned=$abandoned background=$background " +
+            "restMs=$restMs batteryC=${batteryC ?: "-"}"
 }
 
 /**

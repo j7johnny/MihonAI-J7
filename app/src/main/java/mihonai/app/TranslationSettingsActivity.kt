@@ -180,7 +180,11 @@ private fun TranslationSettings(language: SourceLanguage?) {
                     "${it.code}: model=${settings.model(it).value.id} ocr=${settings.ocr(it).value.id}\n"
                 } +
                 "sourceLanguage=${sourceLanguage?.code ?: "auto"} useNpu=$useNpu npuState=$npuState\n" +
-                "npuPower=${npuPower?.mode ?: "auto"} batteryC=${engine.heat.batteryC() ?: "-"}\n" +
+                "npuPower=${npuPower?.mode ?: "auto"} batteryC=${engine.heat.batteryC() ?: "-"} " +
+                "charging=${engine.heat.charging() ?: "-"}\n" +
+                "heatMode=${settings.heatMode.value.name.lowercase()} " +
+                HeatSettings.Item.entries.joinToString(" ") { "${it.name.lowercase()}=${settings.heat.value[it]}" } +
+                "\n" +
                 "npuProblem=${npuProblem ?: "-"}\n" +
                 "pagesAhead=$pagesAhead detectBubbles=$detectBubbles " +
                 "repairBackground=$repairBackground skipArtwork=$skipArtwork"

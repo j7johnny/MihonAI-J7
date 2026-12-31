@@ -231,12 +231,13 @@ class ChapterTranslation private constructor(private val context: Context) {
             for ((index, page) in pages.withIndex()) {
                 val progress = Progress(chapterId, title, index + 1, pages.size, cooling = false)
                 _progress.value = progress
+                var rested = 0L
                 // 開始之前要等的事。等到一半這一話被取消，就不用等了
                 coroutineScope {
                     val waiting = launch {
                         do {
                             // 手機熱了先休息
-                            heat.rest { _progress.value = progress.copy(cooling = true) }
+                            rested += heat.rest { _progress.value = progress.copy(cooling = true) }
                             _progress.value = progress
                             // 正在看漫畫的話，先把那邊眼前的頁翻完；那邊用的是別的翻譯模型就等到看完。
                             // 休息完才看：休息的那段時間讀者可能打開了閱讀器
@@ -257,6 +258,7 @@ class ChapterTranslation private constructor(private val context: Context) {
                     coroutineContext.cancelChildren()
                     return@coroutineScope null
                 }
+                ReaderTranslation.restedInBackground(page, rested)
                 val started = SystemClock.elapsedRealtime()
 
                 val next = pages.getOrNull(index + 1)

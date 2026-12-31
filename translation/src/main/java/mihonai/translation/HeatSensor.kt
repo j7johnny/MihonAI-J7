@@ -11,15 +11,22 @@ import androidx.core.content.getSystemService
 /** 讀手機現在有多熱：電池溫度和系統的溫度狀態。讀不到的項目留空，不會丟例外。 */
 class HeatSensor(private val context: Context) {
 
+    private fun battery(): Intent? = try {
+        context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    } catch (_: RuntimeException) {
+        null
+    }
+
     /** 電池溫度（攝氏）。 */
     fun batteryC(): Float? {
-        val battery = try {
-            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        } catch (_: RuntimeException) {
-            null
-        }
-        val tenths = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+        val tenths = battery()?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
         return if (tenths > 0) tenths / 10f else null
+    }
+
+    /** 是不是插著電：邊充電電池本來就比較熱，看溫度時要知道。 */
+    fun charging(): Boolean? {
+        val plugged = battery()?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) ?: -1
+        return if (plugged >= 0) plugged != 0 else null
     }
 
     /** 發熱指數問得太頻繁時系統不給，所以只要電池溫度的地方用 [batteryC]。 */

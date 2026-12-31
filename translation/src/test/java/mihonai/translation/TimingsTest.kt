@@ -47,6 +47,22 @@ class TimingsTest {
     }
 
     @Test
+    fun `each page line ends with how long it rested and how hot the battery was`() {
+        val timings = Timings(log = {})
+        timings.record().publish()
+        val page = timings.record()
+        page.update {
+            restMs += 4000
+            batteryC = 40.5f
+        }
+        page.publish()
+
+        val lines = timings.report("device").lines()
+        lines[3].endsWith(" restMs=0 batteryC=-") shouldBe true
+        lines[4].endsWith(" restMs=4000 batteryC=40.5") shouldBe true
+    }
+
+    @Test
     fun `wait summary excludes background and unviewed pages`() {
         val summary = Timings.summarize(
             listOf(

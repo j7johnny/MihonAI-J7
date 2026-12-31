@@ -518,8 +518,10 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             try {
                 return model.translate(lines, history, terms, language, timing)
             } finally {
+                val celsius = timing?.let { heat.batteryC() }
                 timing?.update {
                     llmMs += Timings.now() - started
+                    batteryC = celsius
                     backend = if (npuRequests > 0 && !onNpu) {
                         "npu+cpu"
                     } else if (onNpu) {

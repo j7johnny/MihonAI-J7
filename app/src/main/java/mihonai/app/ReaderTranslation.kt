@@ -468,8 +468,10 @@ object ReaderTranslation {
             val entry = image?.let { measuring(page, it.key) }
             val translation = image?.let {
                 cached(it, page.mangaId) ?: run {
+                    val cooling = SystemClock.elapsedRealtime()
                     cool(page)
                     val started = SystemClock.elapsedRealtime()
+                    entry!!.timing.update { restMs += started - cooling }
                     try {
                         // 讀者隨時可能翻到這一頁：要用的時候才看它是不是眼前的
                         translate(it, page.mangaId, previous(page), entry!!.timing, patient = { !isFront(page) }) {
@@ -749,6 +751,11 @@ object ReaderTranslation {
             val upper = engine.cached(key, manga, image.language) ?: return@attempt
             engine.join(above(above, key, upper, image.bytes), image.key, image.language, lower, manga)
         }
+    }
+
+    /** 整話翻譯在翻 [page] 之前，為了降溫休息了多久：記進這一頁的速度紀錄。 */
+    fun restedInBackground(page: ReaderPage, ms: Long) {
+        if (ms > 0) backgroundTiming(page).update { restMs += ms }
     }
 
     suspend fun readInBackground(page: ReaderPage, manga: Long) {
