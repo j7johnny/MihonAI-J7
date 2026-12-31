@@ -329,11 +329,13 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         translating.withLock {
             if (cached(band.key, manga, language) != null) return@withLock
             withContext(Dispatchers.Default) {
-                // 這句話是從上一張圖開始的，所以前文也是上一張的。不算進哪一頁的速度紀錄
+                // 這句話是從上一張圖開始的，所以前文也是上一張的。不算進哪一頁的速度紀錄，另外加總
+                val started = Timings.now()
                 val (blocks, terms) = translate(band.blocks, language, manga, above.translation, timing = null)
                 val seam = PageTranslation(band.joined.pixels.width, band.joined.pixels.height, blocks, terms)
                 val replaces = Seam.replaces(blocks, above.translation, page, band.joined.above)
                 saveSeam(above, key, language, page, band, seam.takeIf { replaces })
+                timings.seamTranslated(Timings.now() - started)
             }
         }
     }
@@ -371,6 +373,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                     emptyList()
                 }
                 Log.i(TAG, "${blocks.size} blocks across a seam: OCR ${SystemClock.elapsedRealtime() - started} ms")
+                timings.seamRead(SystemClock.elapsedRealtime() - started)
                 val band = Band(seam, joined, blocks)
                 if (blocks.isEmpty()) saveSeam(above, key, language, page, band, null)
                 band.takeIf { blocks.isNotEmpty() }

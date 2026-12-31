@@ -29,6 +29,24 @@ class TimingsTest {
     }
 
     @Test
+    fun `seam work is totalled apart from the pages and cleared with them`() {
+        val timings = Timings(log = {})
+        timings.seamRead(30)
+        timings.seamRead(50)
+        timings.seamTranslated(400)
+        val page = timings.record()
+        page.publish()
+
+        val seams = "seamReads=2 seamReadMs=80 seamTranslations=1 seamTranslateMs=400"
+        timings.report("device").lines()[2] shouldBe seams
+        // 不算進哪一頁
+        timings.snapshot().single().llmMs shouldBe 0L
+
+        timings.clear()
+        timings.report("device").lines()[2] shouldBe "seamReads=0 seamReadMs=0 seamTranslations=0 seamTranslateMs=0"
+    }
+
+    @Test
     fun `wait summary excludes background and unviewed pages`() {
         val summary = Timings.summarize(
             listOf(

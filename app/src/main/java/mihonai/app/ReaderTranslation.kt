@@ -239,9 +239,11 @@ object ReaderTranslation {
                 versions[page] = engine.version(key)
                 engine.cached(key, page.mangaId, language)?.let { translation ->
                     val entry = measuring(page, key)
-                    entry.timing.describe(translation, language)
-                    draw(key, bytes, translation, entry.timing)?.also { image ->
-                        entry.timing.update { outputBytes = image.size }
+                    // 交給檢視器過了，這次是補好背景或接縫換上譯文後再拿一次：不再算進這一頁
+                    val timing = entry.timing.takeUnless { synchronized(measurements) { entry.handed } }
+                    timing?.describe(translation, language)
+                    draw(key, bytes, translation, timing)?.also { image ->
+                        timing?.update { outputBytes = image.size }
                         synchronized(measurements) {
                             entry.handed = true
                             if (window.value.firstOrNull()?.base === page.base) delivered(entry, Timings.now())
@@ -687,10 +689,15 @@ object ReaderTranslation {
         manga: Long,
     ) {
         if (previous.cutBottom.isEmpty() && translation.cutTop.isEmpty()) return
+        // 閱讀器正在用別的翻譯模型時，不要為了接縫把它換掉
+        awaitSameModel(language(manga))
         attempt(page) {
             val image = image(page, manga) ?: return@attempt
             val key = image(above, manga)?.key ?: return@attempt
-            engine.join(above(above, key, previous, image.bytes), image.key, image.language, translation, manga)
+            // 翻到一半換了模型或語言的話，手上兩頁的結果是用舊設定翻的：照現在的鑰匙重新拿，拿不到就不接
+            val lower = cached(image, manga) ?: return@attempt
+            val upper = engine.cached(key, manga, image.language) ?: return@attempt
+            engine.join(above(above, key, upper, image.bytes), image.key, image.language, lower, manga)
         }
     }
 

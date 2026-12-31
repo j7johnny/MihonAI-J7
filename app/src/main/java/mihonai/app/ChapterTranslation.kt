@@ -249,12 +249,13 @@ class ChapterTranslation private constructor(private val context: Context) {
                     previous = translation
                     translated = page
                     if (translation != null) {
+                        // 先排好補背景：接縫要等很久或被取消時，這一頁的速度紀錄才收得了尾
+                        repairs += launch {
+                            attempt(page) { ReaderTranslation.repairInBackground(page, manga, translation) }
+                        }
                         // 條漫被切成兩張圖的字：上一頁緊鄰（中間沒有失敗的頁）才接得起來
                         if (before != null && above != null && above === pages.getOrNull(index - 1)) {
                             ReaderTranslation.joinInBackground(above, before, page, translation, manga)
-                        }
-                        repairs += launch {
-                            attempt(page) { ReaderTranslation.repairInBackground(page, manga, translation) }
                         }
                     }
                 }

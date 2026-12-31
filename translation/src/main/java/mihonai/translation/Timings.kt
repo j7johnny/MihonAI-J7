@@ -83,6 +83,10 @@ class Timings(
     private var epoch = 0L
     private var sessionStart: Long? = null
     private var firstPageMs: Long? = null
+    private var seamReads = 0
+    private var seamReadMs = 0L
+    private var seamTranslations = 0
+    private var seamTranslateMs = 0L
 
     inner class Record internal constructor(internal val epoch: Long, background: Boolean) {
         internal val page = PageTiming(background)
@@ -122,12 +126,33 @@ class Timings(
         if (sessionStart == null) sessionStart = now
     }
 
+    /**
+     * 條漫的接縫多讀一次字（見 TranslationEngine.join）。不算進哪一頁，但做的時候後面的頁要等：
+     * 這裡另外加總，才看得出那些等待是花在哪裡。
+     */
+    @Synchronized
+    fun seamRead(ms: Long) {
+        seamReads++
+        seamReadMs += ms
+    }
+
+    /** 接縫上讀到被切開的字，多翻的那一次。 */
+    @Synchronized
+    fun seamTranslated(ms: Long) {
+        seamTranslations++
+        seamTranslateMs += ms
+    }
+
     @Synchronized
     fun clear() {
         records.clear()
         epoch++
         sessionStart = null
         firstPageMs = null
+        seamReads = 0
+        seamReadMs = 0
+        seamTranslations = 0
+        seamTranslateMs = 0
     }
 
     @Synchronized
@@ -140,6 +165,10 @@ class Timings(
     fun report(device: String): String = buildString {
         appendLine(device)
         appendLine(summary().text())
+        appendLine(
+            "seamReads=$seamReads seamReadMs=$seamReadMs " +
+                "seamTranslations=$seamTranslations seamTranslateMs=$seamTranslateMs",
+        )
         records.forEach { appendLine(it.page.line()) }
     }
 
