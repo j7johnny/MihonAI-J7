@@ -4,10 +4,9 @@ import android.content.Context
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.os.Build
-import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
-import androidx.core.content.getSystemService
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -37,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -46,6 +46,8 @@ import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihon.app.di.appGraph
 import mihon.core.metro.metroGraph
+import mihonai.translation.HeatGovernor
+import mihonai.translation.HeatLimits
 import mihonai.translation.PageTranslation
 import mihonai.translation.R
 import mihonai.translation.SourceLanguage
@@ -75,6 +77,14 @@ class ChapterTranslation private constructor(private val context: Context) {
 
     private val preferences = context.getSharedPreferences("mihonai_chapters", Context.MODE_PRIVATE)
     private val engine get() = ReaderTranslation.engine
+
+    /** 整話連續翻會讓手機很燙：照電池溫度放慢、休息，太熱就停下來等降溫。 */
+    private val heat = HeatGovernor(
+        HeatLimits.BACKGROUND,
+        read = { engine.heat.read() },
+        now = SystemClock::elapsedRealtime,
+        sleep = { delay(it) },
+    )
 
     private val _queue = MutableStateFlow(
         preferences.getString(KEY_QUEUE, "").orEmpty().split(',').mapNotNull { it.toLongOrNull() },
@@ -219,17 +229,35 @@ class ChapterTranslation private constructor(private val context: Context) {
             }
 
             for ((index, page) in pages.withIndex()) {
+                val progress = Progress(chapterId, title, index + 1, pages.size, cooling = false)
+                _progress.value = progress
+                // 開始之前要等的事。等到一半這一話被取消，就不用等了
+                coroutineScope {
+                    val waiting = launch {
+                        do {
+                            // 手機熱了先休息
+                            heat.rest { _progress.value = progress.copy(cooling = true) }
+                            _progress.value = progress
+                            // 正在看漫畫的話，先把那邊眼前的頁翻完；那邊用的是別的翻譯模型就等到看完。
+                            // 休息完才看：休息的那段時間讀者可能打開了閱讀器
+                            ReaderTranslation.awaitSameModel(language)
+                            ReaderTranslation.awaitIdle()
+                            // 等閱讀器等了很久，那邊可能把手機用熱了：太熱就再休息一次
+                        } while (heat.isStopped())
+                    }
+                    val removed = launch {
+                        _queue.first { chapterId !in it }
+                        waiting.cancel()
+                    }
+                    waiting.join()
+                    removed.cancel()
+                }
+                _progress.value = progress
                 if (chapterId !in _queue.value) {
                     coroutineContext.cancelChildren()
                     return@coroutineScope null
                 }
-                val progress = Progress(chapterId, title, index + 1, pages.size, cooling = false)
-                _progress.value = progress
-                // 正在看漫畫的話，先把那邊眼前的頁翻完；那邊用的是別的翻譯模型就等到看完
-                ReaderTranslation.awaitSameModel(language)
-                ReaderTranslation.awaitIdle()
-                coolDown { _progress.value = progress.copy(cooling = true) }
-                _progress.value = progress
+                val started = SystemClock.elapsedRealtime()
 
                 val next = pages.getOrNull(index + 1)
                 val reading = launch {
@@ -262,20 +290,12 @@ class ChapterTranslation private constructor(private val context: Context) {
                 reading.join()
                 // 補背景跟不上時等一下，不要越積越多
                 while (repairs.size > MAX_REPAIRS) repairs.removeFirst().join()
+                // 越熱，做完之後休息越久；最後一頁欠的留到下一話
+                heat.worked(SystemClock.elapsedRealtime() - started)
             }
             repairs.joinAll()
             complete
         }
-
-    /** 整話連續翻會讓手機很燙：系統回報過熱時先停下來等。 */
-    private suspend fun coolDown(onWait: () -> Unit) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        val power = context.getSystemService<PowerManager>()!!
-        while (power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
-            onWait()
-            delay(COOL_DOWN_MS)
-        }
-    }
 
     /** 沒翻完的接著做，並留意新下載好的章節。 */
     private fun observe(scope: CoroutineScope) {
@@ -295,7 +315,6 @@ class ChapterTranslation private constructor(private val context: Context) {
         private const val WORK_NAME = "MihonAIChapterTranslation"
         private const val KEY_QUEUE = "queue"
         private const val KEY_RESULT = "chapter_"
-        private const val COOL_DOWN_MS = 15_000L
         private const val MAX_REPAIRS = 2
 
         @Volatile

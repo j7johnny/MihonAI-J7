@@ -1,0 +1,41 @@
+package mihonai.translation
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
+import androidx.core.content.getSystemService
+
+/** 讀手機現在有多熱：電池溫度和系統的溫度狀態。讀不到的項目留空，不會丟例外。 */
+class HeatSensor(private val context: Context) {
+
+    /** 電池溫度（攝氏）。 */
+    fun batteryC(): Float? {
+        val battery = try {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        } catch (_: RuntimeException) {
+            null
+        }
+        val tenths = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+        return if (tenths > 0) tenths / 10f else null
+    }
+
+    /** 發熱指數問得太頻繁時系統不給，所以只要電池溫度的地方用 [batteryC]。 */
+    fun read(): HeatReading {
+        val power = context.getSystemService<PowerManager>()
+        val status = try {
+            if (power != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else 0
+        } catch (_: RuntimeException) {
+            0
+        }
+        val headroom = try {
+            // 不給的時候回 NaN
+            if (power != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) power.getThermalHeadroom(0) else null
+        } catch (_: RuntimeException) {
+            null
+        }
+        return HeatReading(batteryC(), status, headroom?.takeIf { it > 0 })
+    }
+}

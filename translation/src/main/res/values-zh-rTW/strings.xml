@@ -51,6 +51,13 @@
     <string name="mihonai_header_speed">速度</string>
     <string name="mihonai_npu">使用 NPU</string>
     <string name="mihonai_npu_summary">用 Snapdragon 的 NPU 翻譯，把處理器讓給其他工作。文字辨識用處理器，兩個一起放上 NPU 會卡住。有任何問題會自動改用處理器。</string>
+    <string name="mihonai_npu_power">NPU 供電</string>
+    <string name="mihonai_npu_power_summary">只影響在 NPU 上翻譯的速度和發熱，譯文不變。自動：載入模型時看電池溫度，平常用高效能，38°C 以上用平衡，40°C 以上用省電；很大的模型（例如 Sakura 14B）固定用平衡。翻到一半手機變熱時，只會趁沒有人在等的頁換成更省的。全速最快也最燙。自己選的話，下一頁會重新載入模型。</string>
+    <string name="mihonai_npu_power_auto">自動</string>
+    <string name="mihonai_npu_power_full">全速</string>
+    <string name="mihonai_npu_power_high">高效能</string>
+    <string name="mihonai_npu_power_balanced">平衡</string>
+    <string name="mihonai_npu_power_saver">省電</string>
     <string name="mihonai_npu_unsupported">這支裝置不能用，會使用處理器。</string>
     <string name="mihonai_npu_active">使用中：%1$s</string>
     <string name="mihonai_npu_failed">重新開啟 App 之前改用處理器（%1$s）</string>

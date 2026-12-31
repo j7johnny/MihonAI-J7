@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import mihonai.translation.model.LlmSpec
 import mihonai.translation.model.ModelCatalog
 import mihonai.translation.model.OcrSpec
+import mihonai.translation.npu.NpuPower
 
 /** 翻譯功能自己的設定，和 Mihon 的設定分開存放。 */
 class TranslationSettings(context: Context) {
@@ -57,6 +58,11 @@ class TranslationSettings(context: Context) {
 
     /** 可以的話用 NPU；不能用的手機會自動用 CPU。 */
     val useNpu: StateFlow<Boolean> = _useNpu.asStateFlow()
+
+    private val _npuPower = MutableStateFlow(NpuPower.of(preferences.getString(KEY_NPU_POWER, null)))
+
+    /** NPU 的供電模式；null 是自動，照手機的溫度決定（見 [NpuPower.auto]）。 */
+    val npuPower: StateFlow<NpuPower?> = _npuPower.asStateFlow()
 
     private val _detectBubbles = MutableStateFlow(preferences.getBoolean(KEY_BUBBLES, true))
 
@@ -135,6 +141,11 @@ class TranslationSettings(context: Context) {
         preferences.edit().putBoolean(KEY_NPU, value).apply()
     }
 
+    fun setNpuPower(value: NpuPower?) {
+        _npuPower.value = value
+        preferences.edit().putString(KEY_NPU_POWER, value?.mode).apply()
+    }
+
     fun setDetectBubbles(value: Boolean) {
         _detectBubbles.value = value
         preferences.edit().putBoolean(KEY_BUBBLES, value).apply()
@@ -181,6 +192,7 @@ class TranslationSettings(context: Context) {
         const val KEY_OCR = "ocr"
         const val KEY_REREAD = "reread_vertical"
         const val KEY_NPU = "npu"
+        const val KEY_NPU_POWER = "npu_power"
         const val KEY_BUBBLES = "detect_bubbles"
         const val KEY_SKIP_ARTWORK = "skip_artwork"
         const val KEY_REPAIR = "repair_background"

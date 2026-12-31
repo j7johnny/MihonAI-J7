@@ -165,7 +165,7 @@ internal class GenieXGenerator private constructor(
         private val generating = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         /** 不能用時丟 [NpuException]。 */
-        fun load(context: Context, npu: Npu, file: File, contextSize: Int): GenieXGenerator {
+        fun load(context: Context, npu: Npu, file: File, contextSize: Int, power: NpuPower): GenieXGenerator {
             val bytes = file.length()
             if (!NpuPlan.supportsFormat(file.name)) throw NpuException("Unsupported format: ${file.name}")
             val memory = ActivityManager.MemoryInfo()
@@ -182,6 +182,7 @@ internal class GenieXGenerator private constructor(
                     nUBatch = NpuPlan.microBatch(bytes),
                     nSeqMax = 1,
                     nGpuLayers = 999,
+                    power_mode = power.mode,
                 )
                 var error: NpuException? = null
                 for (device in NpuPlan.devices(bytes)) {

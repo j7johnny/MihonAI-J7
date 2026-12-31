@@ -29,6 +29,7 @@ import mihonai.translation.npu.Npu
 import mihonai.translation.npu.NpuException
 import mihonai.translation.npu.NpuOcr
 import mihonai.translation.npu.NpuPlan
+import mihonai.translation.npu.NpuPower
 import mihonai.translation.npu.NpuStuckException
 import mihonai.translation.npu.QnnCompiler
 import mihonai.translation.ocr.CutText
@@ -83,6 +84,16 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     val npu = Npu(context)
     val timings = Timings()
+    val heat = HeatSensor(context)
+
+    /**
+     * 沒有人在等現在這一次翻譯（整話翻譯、先翻後面的頁、條漫的接縫）：手機變熱的話，可以趁現在換成更省電的供電模式
+     * （見 [NpuPower.reloads]）。拿著 [translating] 才能用。
+     */
+    private var patient: () -> Boolean = { false }
+
+    /** 這次開 App 載不起來的供電模式（模型＋模式）：不要每一頁都卸掉重試一次。 */
+    private val powerRejected: MutableSet<Pair<String, NpuPower>> = ConcurrentHashMap.newKeySet()
 
     private val converter = OpenCC(context.assets)
     private val renderer = PageRenderer()
@@ -248,7 +259,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     /**
      * 翻譯一頁並存進快取。同一時間只翻一頁。[language]、[decode] 和 [read] 的相同。
      * [manga]：用哪一部的人名對照表。[previous]：前一頁的結果，讓人名和語氣接得上。
-     * 背景還沒補，之後再呼叫 [repair]。
+     * 背景還沒補，之後再呼叫 [repair]。[patient]：沒有人在等這一頁（不是讀者眼前的那一頁）；
+     * 要用的時候才問，開始翻之前讀者可能剛好翻到這一頁。
      */
     suspend fun translate(
         key: String,
@@ -256,6 +268,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         manga: Long? = null,
         previous: PageTranslation? = null,
         timing: Timings.Record? = null,
+        patient: () -> Boolean = { false },
         decode: () -> Bitmap?,
     ): PageTranslation? {
         cached(key, manga, language)?.let { return it }
@@ -270,7 +283,9 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                     height = reading.height
                     blocks = reading.blocks.size
                 }
-                val (blocks, terms) = translate(reading.blocks, language, manga, previous, timing)
+                val (blocks, terms) = patiently(patient) {
+                    translate(reading.blocks, language, manga, previous, timing)
+                }
                 // 被圖片邊緣切到的字照樣翻，只是多記下是哪幾塊
                 PageTranslation(reading.width, reading.height, blocks, terms, reading.cut.top, reading.cut.bottom)
                     .also {
@@ -346,7 +361,9 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             withContext(Dispatchers.Default) {
                 // 這句話是從上一張圖開始的，所以前文也是上一張的。不算進哪一頁的速度紀錄，另外加總
                 val started = Timings.now()
-                val (blocks, terms) = translate(band.blocks, language, manga, above.translation, timing = null)
+                val (blocks, terms) = patiently({ true }) {
+                    translate(band.blocks, language, manga, above.translation, timing = null)
+                }
                 val seam = PageTranslation(band.joined.pixels.width, band.joined.pixels.height, blocks, terms)
                 val replaces = Seam.replaces(blocks, above.translation, page, band.joined.above)
                 saveSeam(above, key, language, page, band, seam.takeIf { replaces })
@@ -492,7 +509,12 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         val onNpu = llm?.onNpu == true
         suspend fun run(): List<String> {
             val started = Timings.now()
-            timing?.update { backend = if (onNpu) "npu" else "cpu" }
+            // 在 NPU 上出錯、改用 CPU 重翻時，留著 NPU 那一次的供電模式
+            val power = llm?.power?.mode
+            timing?.update {
+                backend = if (onNpu) "npu" else "cpu"
+                if (power != null) this.power = power
+            }
             try {
                 return model.translate(lines, history, terms, language, timing)
             } finally {
@@ -674,38 +696,73 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     private fun llm(spec: LlmSpec, language: SourceLanguage, timing: Timings.Record?): LocalLlm {
         val onNpu = usesNpu(spec, language)
         if (!onNpu && wantsNpu(spec, language)) npu.report(context.getString(R.string.mihonai_npu_taken))
-        llm?.let { if (it.id == spec.id && it.onNpu == onNpu) return it.llm }
+        val loaded = llm?.takeIf { it.id == spec.id && it.onNpu == onNpu }
+        // 供電模式只在載入時決定，要換就得卸掉重新載入
+        val chosen = settings.npuPower.value
+        val power = if (onNpu) chosen ?: autoPower(spec) else null
+        val before = loaded?.power
+        val keeps = before == null || power == null || (spec.id to power) in powerRejected ||
+            !NpuPower.reloads(before, power, chosen != null, patient)
+        if (loaded != null && keeps) return loaded.llm
         val started = Timings.now()
         try {
-            return loadLlm(spec, onNpu)
+            return loadLlm(spec, power, before)
         } finally {
             timing?.update { llmLoadMs += Timings.now() - started }
         }
     }
 
-    private fun loadLlm(spec: LlmSpec, onNpu: Boolean): LocalLlm {
+    /** 供電選自動時現在該用哪一種：大模型固定一種，其他看電池溫度。 */
+    private fun autoPower(spec: LlmSpec): NpuPower {
+        val big = NpuPlan.isBig(models.file(spec.file).length())
+        return NpuPower.auto(if (big) null else heat.batteryC(), big)
+    }
+
+    /** 這一段裡的翻譯有沒有人在等（見 [patient]）。 */
+    private inline fun <T> patiently(noinline value: () -> Boolean, action: () -> T): T {
+        patient = value
+        try {
+            return action()
+        } finally {
+            patient = { false }
+        }
+    }
+
+    /**
+     * [power]：放上 NPU 時用的供電模式；null 是用 CPU。
+     * [before]：只是為了換供電模式而重新載入時，原本用的那一種：新的載不起來就照原本的，不要因此整個改用 CPU。
+     */
+    private fun loadLlm(spec: LlmSpec, power: NpuPower?, before: NpuPower? = null): LocalLlm {
         unloadLlm()
         val memory = ActivityManager.MemoryInfo()
         context.getSystemService<ActivityManager>()!!.getMemoryInfo(memory)
         if (memory.totalMem < spec.minimumRam) throw NotEnoughMemoryException()
         val file = models.file(spec.file)
-        if (onNpu) {
-            try {
-                val generator = GenieXGenerator.load(context, npu, file, LocalLlm.CONTEXT_SIZE)
-                npu.active(spec.name)
-                return LocalLlm(generator, spec.format).also { llm = LoadedLlm(spec.id, spec.name, true, it) }
-            } catch (e: NpuException) {
-                Log.w(TAG, "Cannot use the NPU for ${spec.name}", e)
-                npu.report("${spec.name}: ${e.message}")
-                npuRejected += spec.id
+        if (power != null) {
+            var error: NpuException? = null
+            for (each in listOfNotNull(power, before).distinct()) {
+                try {
+                    val generator = GenieXGenerator.load(context, npu, file, LocalLlm.CONTEXT_SIZE, each)
+                    npu.active(spec.name)
+                    Log.i(TAG, "${spec.name} on the NPU: ${each.mode}")
+                    return LocalLlm(generator, spec.format).also { llm = LoadedLlm(spec.id, spec.name, each, it) }
+                } catch (e: NpuException) {
+                    Log.w(TAG, "Cannot use the NPU for ${spec.name} (${each.mode})", e)
+                    powerRejected += spec.id to each
+                    error = e
+                    // 卡住了再試也沒有用
+                    if (npu.isHung) break
+                }
             }
+            npu.report("${spec.name}: ${error?.message}")
+            npuRejected += spec.id
         }
         // 卡在 NPU 上的那一份釋放不掉，記憶體不夠再載入一份的話，整個 App 會被系統關掉
         if (npu.isHung && (NpuPlan.isBig(file.length()) || memory.availMem < file.length() + SPARE_MEMORY)) {
             throw NpuStuckException()
         }
         val generator = CpuGenerator.load(file, LocalLlm.CONTEXT_SIZE)
-        return LocalLlm(generator, spec.format).also { llm = LoadedLlm(spec.id, spec.name, false, it) }
+        return LocalLlm(generator, spec.format).also { llm = LoadedLlm(spec.id, spec.name, null, it) }
     }
 
     private fun save(key: String, translation: PageTranslation) {
@@ -717,7 +774,10 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     private fun cacheFile(key: String) = File(cacheDirectory, "$key.json")
 
-    private class LoadedLlm(val id: String, val name: String, val onNpu: Boolean, val llm: LocalLlm)
+    /** [power]：在 NPU 上的話是載入時用的供電模式；null 是在 CPU 上。 */
+    private class LoadedLlm(val id: String, val name: String, val power: NpuPower?, val llm: LocalLlm) {
+        val onNpu get() = power != null
+    }
 
     private inner class LoadedReader(spec: OcrSpec, val onNpu: Boolean) : AutoCloseable {
         val id = spec.id

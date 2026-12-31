@@ -51,6 +51,13 @@
     <string name="mihonai_header_speed">Speed</string>
     <string name="mihonai_npu">Use the NPU</string>
     <string name="mihonai_npu_summary">Translates on the Snapdragon NPU, which leaves the processor free. Text recognition stays on the processor because the NPU hangs when both share it. Falls back to the processor if anything goes wrong.</string>
+    <string name="mihonai_npu_power">NPU power</string>
+    <string name="mihonai_npu_power_summary">Only changes how fast and how warm translating on the NPU is, not the result. Automatic looks at the battery when the model is loaded: High performance normally, Balanced from 38°C, Power saver from 40°C. Very large models such as Sakura 14B always use Balanced. If the phone warms up later, it only switches to a more saving mode on pages nobody is waiting for. Full speed is the fastest and the hottest. Picking a mode yourself reloads the model on the next page.</string>
+    <string name="mihonai_npu_power_auto">Automatic</string>
+    <string name="mihonai_npu_power_full">Full speed</string>
+    <string name="mihonai_npu_power_high">High performance</string>
+    <string name="mihonai_npu_power_balanced">Balanced</string>
+    <string name="mihonai_npu_power_saver">Power saver</string>
     <string name="mihonai_npu_unsupported">Not available on this device, the processor is used instead.</string>
     <string name="mihonai_npu_active">In use: %1$s</string>
     <string name="mihonai_npu_failed">Using the processor until the app is restarted (%1$s)</string>

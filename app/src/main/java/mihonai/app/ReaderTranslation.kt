@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
+import android.os.SystemClock
 import android.util.LruCache
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
@@ -34,6 +35,8 @@ import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihon.app.di.appGraph
 import mihon.core.metro.metroGraph
+import mihonai.translation.HeatGovernor
+import mihonai.translation.HeatLimits
 import mihonai.translation.PageAbove
 import mihonai.translation.PageTranslation
 import mihonai.translation.SourceLanguage
@@ -139,6 +142,13 @@ object ReaderTranslation {
         var completed = false
         var repairPending = false
     }
+
+    private val heat = HeatGovernor(
+        HeatLimits.READING,
+        read = { engine.heat.read() },
+        now = SystemClock::elapsedRealtime,
+        sleep = { delay(it) },
+    )
 
     private val measurements = WeakHashMap<ReaderPage, Measurement>()
     private val backgroundTimings = WeakHashMap<ReaderPage, Timings.Record>()
@@ -457,8 +467,17 @@ object ReaderTranslation {
             val image = image(page)
             val entry = image?.let { measuring(page, it.key) }
             val translation = image?.let {
-                cached(it, page.mangaId) ?: translate(it, page.mangaId, previous(page), entry!!.timing) {
-                    _status.value = Status.Translating(page.number)
+                cached(it, page.mangaId) ?: run {
+                    cool(page)
+                    val started = SystemClock.elapsedRealtime()
+                    try {
+                        // 讀者隨時可能翻到這一頁：要用的時候才看它是不是眼前的
+                        translate(it, page.mangaId, previous(page), entry!!.timing, patient = { !isFront(page) }) {
+                            _status.value = Status.Translating(page.number)
+                        }
+                    } finally {
+                        heat.worked(SystemClock.elapsedRealtime() - started)
+                    }
                 }
             }
             finished += page
@@ -499,6 +518,27 @@ object ReaderTranslation {
             progress.update { it + 1 }
         }
     }
+
+    /**
+     * 手機熱了：先翻後面幾頁的工作照電池溫度放慢、休息，太熱就停下來等降溫（見 [HeatGovernor]）。
+     * 眼前這一頁照翻，讀者在等；休息到一半讀者翻到這一頁，也馬上翻。
+     */
+    private suspend fun cool(page: ReaderPage) {
+        if (isFront(page)) return
+        coroutineScope {
+            val resting = launch { heat.rest() }
+            val arriving = launch {
+                window.first { isFront(page, it) }
+                resting.cancel()
+            }
+            resting.join()
+            arriving.cancel()
+        }
+    }
+
+    /** 讀者眼前的就是這一頁。 */
+    private fun isFront(page: ReaderPage, pages: List<ReaderPage> = window.value) =
+        pages.firstOrNull()?.base === page.base
 
     /** 記下這一頁有沒有被切到的字；隔壁那一頁也翻好了、中間有這種字，就排進 [unjoined]。平常什麼都不會排。 */
     private fun noteSeams(page: ReaderPage, translation: PageTranslation) {
@@ -652,6 +692,7 @@ object ReaderTranslation {
         manga: Long?,
         previous: PageTranslation?,
         timing: Timings.Record,
+        patient: () -> Boolean,
         onStart: () -> Unit,
     ): PageTranslation? {
         cached(image, manga)?.let { return it }
@@ -659,7 +700,9 @@ object ReaderTranslation {
         onStart()
         return coroutineScope {
             launch { engine.warmUp(manga, image.language, timing) }
-            engine.translate(image.key, image.language, manga, previous, timing) { decodeStill(image.bytes) }
+            engine.translate(image.key, image.language, manga, previous, timing, patient) {
+                decodeStill(image.bytes)
+            }
         }
     }
 
@@ -670,7 +713,7 @@ object ReaderTranslation {
     suspend fun translateInBackground(page: ReaderPage, manga: Long, previous: PageTranslation?): PageTranslation? =
         image(page, manga)?.let { image ->
             val timing = backgroundTiming(page)
-            translate(image, manga, previous, timing) {}?.also {
+            translate(image, manga, previous, timing, patient = { true }) {}?.also {
                 var worked = false
                 timing.update { worked = pipelineStart != null }
                 if (!worked) {

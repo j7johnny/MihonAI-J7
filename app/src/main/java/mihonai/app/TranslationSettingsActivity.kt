@@ -65,6 +65,7 @@ import mihonai.translation.model.ModelCatalog
 import mihonai.translation.model.ModelManager
 import mihonai.translation.model.ModelSpec
 import mihonai.translation.model.ModelState
+import mihonai.translation.npu.NpuPower
 import mihonai.translation.npu.NpuState
 import mihonai.translation.npu.NpuStuckException
 import tachiyomi.core.common.util.system.logcat
@@ -116,6 +117,7 @@ private fun TranslationSettings(language: SourceLanguage?) {
     var editing by rememberSaveable { mutableStateOf(language ?: sourceLanguage ?: SourceLanguage.JAPANESE) }
     val rereadVertical by settings.rereadVertical.collectAsState()
     val useNpu by settings.useNpu.collectAsState()
+    val npuPower by settings.npuPower.collectAsState()
     val npuState by engine.npu.state.collectAsState()
     val npuProblem by engine.npu.problem.collectAsState()
     val detectBubbles by settings.detectBubbles.collectAsState()
@@ -172,6 +174,7 @@ private fun TranslationSettings(language: SourceLanguage?) {
                     "${it.code}: model=${settings.model(it).value.id} ocr=${settings.ocr(it).value.id}\n"
                 } +
                 "sourceLanguage=${sourceLanguage?.code ?: "auto"} useNpu=$useNpu npuState=$npuState\n" +
+                "npuPower=${npuPower?.mode ?: "auto"} batteryC=${engine.heat.batteryC() ?: "-"}\n" +
                 "pagesAhead=$pagesAhead detectBubbles=$detectBubbles " +
                 "repairBackground=$repairBackground skipArtwork=$skipArtwork"
             val report = engine.timings.report(device)
@@ -232,6 +235,20 @@ private fun TranslationSettings(language: SourceLanguage?) {
         },
         onChange = settings::setUseNpu,
     )
+    if (useNpu && npuState != NpuState.Unsupported) {
+        ListItem(
+            headlineContent = { Text(stringResource(R.string.mihonai_npu_power)) },
+            supportingContent = {
+                Column {
+                    Text(stringResource(R.string.mihonai_npu_power_summary))
+                    Choices(listOf(null) + NpuPower.entries, npuPower, { it.label }) {
+                        // 下一頁翻譯時用新的模式重新載入模型，翻好的不受影響
+                        settings.setNpuPower(it)
+                    }
+                }
+            },
+        )
+    }
 
     Header(R.string.mihonai_header_language)
     ListItem(
@@ -394,6 +411,15 @@ private fun <T> Choices(options: List<T>, selected: T, label: (T) -> Int, onSele
         }
     }
 }
+
+private val NpuPower?.label: Int
+    get() = when (this) {
+        null -> R.string.mihonai_npu_power_auto
+        NpuPower.FULL -> R.string.mihonai_npu_power_full
+        NpuPower.HIGH -> R.string.mihonai_npu_power_high
+        NpuPower.BALANCED -> R.string.mihonai_npu_power_balanced
+        NpuPower.SAVER -> R.string.mihonai_npu_power_saver
+    }
 
 /** 平常只顯示選擇中的模型，點右邊的箭頭才列出全部。 */
 @Composable

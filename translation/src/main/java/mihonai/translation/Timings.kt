@@ -26,6 +26,8 @@ data class PageTiming(
     var llmLoadMs: Long = 0,
     var llmMs: Long = 0,
     var backend: String = "-",
+    /** NPU 的供電模式（見 NpuPower）；在 CPU 上翻的是「-」。 */
+    var power: String = "-",
     var model: String = "-",
     var requests: Int = 0,
     var retries: Int = 0,
@@ -55,7 +57,7 @@ data class PageTiming(
         "key=$key size=${width}x$height blocks=$blocks lines=$lines sourceChars=$sourceChars " +
             "decodeMs=$decodeMs ocrMs=$ocrMs bubbleMs=$bubbleMs " +
             "llmWaitMs=$llmWaitMs llmLoadMs=$llmLoadMs llmMs=$llmMs " +
-            "backend=$backend model=$model requests=$requests retries=$retries promptChars=$promptChars " +
+            "backend=$backend power=$power model=$model requests=$requests retries=$retries promptChars=$promptChars " +
             "promptTokens=${promptTokens.takeUnless { npuRequests > 0 && npuRequests == requests } ?: "-"} " +
             "reusedTokens=${reusedTokens.takeUnless { npuRequests > 0 && npuRequests == requests } ?: "-"} " +
             "generatedTokens=$generatedTokens estimatedTokens=$estimatedTokens npuRequests=$npuRequests " +
