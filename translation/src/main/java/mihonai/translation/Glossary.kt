@@ -11,14 +11,24 @@ import java.io.File
 
 /**
  * 一部漫畫的人名對照表。[seen]：翻譯時看到、可能是人名的字，以及看到幾次；給編輯頁當建議。
- * [translated]：翻過這部漫畫。
+ * [translated]：翻過這部漫畫。[cleared]：整份清空重來的時間（見 [cleared]），沒有清過是 0。
  */
 @Serializable
 data class Glossary(
     val terms: List<Term> = emptyList(),
     val seen: Map<String, Int> = emptyMap(),
     val translated: Boolean = false,
+    val cleared: Long = 0,
 ) {
+
+    /** 整份重來：譯名、建議、不再建議的字都拿掉。[now] 是現在的時間（毫秒）。 */
+    fun cleared(now: Long) = Glossary(translated = translated, cleared = now)
+
+    /**
+     * 清空之前（在 [translatedAt]）翻好的頁，當時看到的名字跟著清掉了：再看到這一頁時要重新算進建議。
+     * 沒有這一步的話，翻好的頁不會再翻，清空之後建議就再也回不來。
+     */
+    fun relearns(translatedAt: Long) = translatedAt < cleared
 
     /** 還沒收進對照表的建議，常出現的在前。 */
     val suggestions: List<String>
@@ -74,6 +84,9 @@ class GlossaryStore(context: Context) {
 
     fun remove(manga: Long, source: String) =
         change(manga) { glossary -> glossary.copy(terms = glossary.terms.filter { it.source != source }) }
+
+    /** 整份清空重來（見 [Glossary.cleared]）。 */
+    fun clear(manga: Long) = change(manga) { it.cleared(System.currentTimeMillis()) }
 
     /** 不要再建議這個字。 */
     fun dismiss(manga: Long, name: String) = change(manga) { it.copy(seen = it.seen + (name to IGNORED)) }

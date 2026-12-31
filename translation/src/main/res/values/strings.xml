@@ -106,6 +106,10 @@
     <string name="mihonai_names_suggestions">Possible names seen while translating</string>
     <string name="mihonai_names_ignore">Ignore</string>
     <string name="mihonai_names_note">Only pages that contain these names are translated again after a change.</string>
+    <string name="mihonai_names_clear">Clear and rebuild</string>
+    <string name="mihonai_names_clear_note">Deletes every name, suggestion and ignored word, then collects suggestions again.</string>
+    <string name="mihonai_names_clear_confirm">Clear the names for this series?</string>
+    <string name="mihonai_names_clear_summary">Names, suggestions and ignored words are deleted and cannot be restored. Possible names are listed again as you read this series, including pages already translated. Pages that used these names are translated again.</string>
     <string name="mihonai_names_no_manga">No manga in the library yet. You can also tap Names in the reader menu.</string>
     <string name="mihonai_npu_taken">The NPU was already used for text recognition; restart the app to use it for translation</string>
     <string name="mihonai_npu_copied">NPU diagnostics copied</string>

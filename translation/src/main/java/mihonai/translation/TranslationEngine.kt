@@ -153,11 +153,26 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     /** 翻好的結果。[manga] 的對照表改過、而且這一頁用得到的話，當作還沒翻。[language] 要和算 [key] 時用的一樣。 */
     fun cached(key: String, manga: Long?, language: SourceLanguage): PageTranslation? = try {
-        cacheFile(key).takeIf { it.exists() }
+        val file = cacheFile(key)
+        file.takeIf { it.exists() }
             ?.let { json.decodeFromString<PageTranslation>(it.readText()) }
             ?.takeIf { page -> page.terms == terms(manga, page.blocks.map { it.source }, language) }
+            ?.also { relearn(file, it, manga, language) }
     } catch (_: IllegalArgumentException) {
         null
+    }
+
+    /**
+     * 人名對照表清空重來之後，之前翻好的頁再看到時，把上面的名字重新算進建議（見 [Glossary.relearns]）。
+     * 把檔案的時間改成現在，當作算過了：每一頁只算一次。
+     */
+    private fun relearn(file: File, page: PageTranslation, manga: Long?, language: SourceLanguage) {
+        if (manga == null || glossaries.get(manga).value.cleared == 0L) return
+        synchronized(glossaries) {
+            if (!glossaries.get(manga).value.relearns(file.lastModified())) return
+            if (!file.setLastModified(System.currentTimeMillis())) return
+            glossaries.observe(manga, page.blocks.map { it.source }, language)
+        }
     }
 
     private fun terms(manga: Long?, sources: List<String>, language: SourceLanguage): List<Term> =

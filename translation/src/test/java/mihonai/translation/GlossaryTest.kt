@@ -23,6 +23,19 @@ class GlossaryTest {
     }
 
     @Test
+    fun `clearing starts over and pages translated before it are counted again`() {
+        val old = Glossary(listOf(Term("健太", "阿健")), mapOf("美咲" to 2, "忽略" to -9), translated = true)
+        val cleared = old.cleared(now = 1_000)
+        cleared.terms shouldContainExactly emptyList()
+        cleared.seen.keys shouldContainExactly emptyList()
+        // 忽略過的字也回得來
+        cleared.copy(seen = mapOf("忽略" to 1)).suggestions shouldContainExactly listOf("忽略")
+        // 翻過這部漫畫這件事不變：下次打開照樣先載入模型
+        listOf(cleared.translated, cleared.relearns(999), cleared.relearns(1_000), old.relearns(0)) shouldContainExactly
+            listOf(true, true, false, false)
+    }
+
+    @Test
     fun `names are only guessed for japanese but written terms work in any language`() {
         // 韓文、英文頁面上夾著的日文狀聲詞、稱呼不拿來當建議
         Glossary.names(listOf("待ってよ、健太くん！", "キャロット！"), SourceLanguage.KOREAN) shouldContainExactly emptyList()

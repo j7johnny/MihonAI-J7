@@ -671,6 +671,13 @@ object ReaderTranslation {
         image(page, manga)?.let { image ->
             val timing = backgroundTiming(page)
             translate(image, manga, previous, timing) {}?.also {
+                var worked = false
+                timing.update { worked = pipelineStart != null }
+                if (!worked) {
+                    // 早就翻好的頁什麼都沒做：不佔速度紀錄的位置
+                    synchronized(backgroundTimings) { backgroundTimings.remove(page) }
+                    return@also
+                }
                 timing.update { key = image.key.take(12) }
                 timing.describe(it, image.language)
                 timing.publish(logNow = !engine.needsRepair(image.key, it))

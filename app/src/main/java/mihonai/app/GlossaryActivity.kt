@@ -126,6 +126,7 @@ private fun Names(manga: Long, padding: PaddingValues) {
     val glossaries = ReaderTranslation.engine.glossaries
     val glossary by remember(manga) { glossaries.get(manga) }.collectAsState()
     var editing by remember { mutableStateOf<Editing?>(null) }
+    var clearing by remember { mutableStateOf(false) }
 
     fun change(edit: () -> Unit) {
         editing = null
@@ -187,12 +188,42 @@ private fun Names(manga: Long, padding: PaddingValues) {
                 )
             }
         }
+        // 忽略過的字不會列出來，但也要能清掉
+        if (glossary.terms.isNotEmpty() || glossary.seen.isNotEmpty()) {
+            item(key = "clear") {
+                HorizontalDivider()
+                ListItem(
+                    modifier = Modifier.clickable { clearing = true },
+                    headlineContent = { Text(stringResource(R.string.mihonai_names_clear)) },
+                    supportingContent = { Text(stringResource(R.string.mihonai_names_clear_note)) },
+                    colors = ListItemDefaults.colors(headlineColor = MaterialTheme.colorScheme.error),
+                )
+            }
+        }
     }
 
     editing?.let { item ->
         NameDialog(item, onDismiss = { editing = null }) { term ->
             change { glossaries.put(manga, term, item.old) }
         }
+    }
+    if (clearing) {
+        AlertDialog(
+            onDismissRequest = { clearing = false },
+            title = { Text(stringResource(R.string.mihonai_names_clear_confirm)) },
+            text = { Text(stringResource(R.string.mihonai_names_clear_summary)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clearing = false
+                        change { glossaries.clear(manga) }
+                    },
+                ) { Text(stringResource(R.string.mihonai_names_clear)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearing = false }) { Text(stringResource(R.string.mihonai_cancel)) }
+            },
+        )
     }
 }
 

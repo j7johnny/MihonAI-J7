@@ -106,6 +106,10 @@
     <string name="mihonai_names_suggestions">翻譯時看到、可能是人名的字</string>
     <string name="mihonai_names_ignore">忽略</string>
     <string name="mihonai_names_note">修改後，只有出現這些名字的頁面會重新翻譯。</string>
+    <string name="mihonai_names_clear">清空重建</string>
+    <string name="mihonai_names_clear_note">譯名、建議和忽略過的字全部刪掉，重新累積建議。</string>
+    <string name="mihonai_names_clear_confirm">清空這部漫畫的人名對照表？</string>
+    <string name="mihonai_names_clear_summary">譯名、建議和忽略過的字都會刪掉，不能復原。之後再讀到這部漫畫的頁面（包含已經翻好的）時，會重新列出可能是人名的字；用過這些譯名的頁面會重新翻譯。</string>
     <string name="mihonai_names_no_manga">書庫裡還沒有漫畫。也可以在閱讀器的選單按「人名」。</string>
     <string name="mihonai_npu_taken">這次開 App 已經用 NPU 辨識文字，重新開啟 App 後翻譯才會用 NPU</string>
     <string name="mihonai_npu_copied">已複製 NPU 的診斷資訊</string>
