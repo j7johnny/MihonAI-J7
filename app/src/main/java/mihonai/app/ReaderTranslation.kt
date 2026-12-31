@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihonai.translation.PageTranslation
+import mihonai.translation.Timings
 import mihonai.translation.TranslationEngine
 import okio.Buffer
 import tachiyomi.core.common.util.system.ImageUtil
@@ -98,6 +100,81 @@ object ReaderTranslation {
     private fun pageSet(): MutableSet<ReaderPage> =
         Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
 
+    // 重試沿用同一筆紀錄，不把頁面留在報告裡。
+    private class Measurement(val timing: Timings.Record) {
+        var started: Long? = null
+        var waited = 0L
+        var handed = false
+        var done = false
+        var completed = false
+        var repairPending = false
+    }
+
+    private val measurements = WeakHashMap<ReaderPage, Measurement>()
+    private val backgroundTimings = WeakHashMap<ReaderPage, Timings.Record>()
+
+    private fun measurement(page: ReaderPage): Measurement =
+        measurements[page.base]?.takeIf { it.timing.current() }
+            ?: Measurement(engine.timings.record()).also { measurements[page.base] = it }
+
+    private fun backgroundTiming(page: ReaderPage): Timings.Record = synchronized(backgroundTimings) {
+        backgroundTimings[page]?.takeIf { it.current() }
+            ?: engine.timings.record(background = true).also { backgroundTimings[page] = it }
+    }
+
+    private fun changeWindow(pages: List<ReaderPage>) = synchronized(measurements) {
+        val old = window.value
+        val front = pages.firstOrNull()?.base
+        old.firstOrNull()?.base?.takeIf { it !== front }?.let { page ->
+            measurements[page]?.let { entry ->
+                entry.started?.let { started ->
+                    entry.waited += Timings.now() - started
+                    entry.timing.update { abandoned = true }
+                    entry.timing.publish(logNow = false)
+                }
+                entry.started = null
+            }
+        }
+        old.filter { page -> pages.none { it.base === page.base } }.forEach { page ->
+            measurements[page.base]?.let { entry ->
+                if (entry.done || entry.handed || entry.completed) entry.timing.publish()
+            }
+        }
+        window.value = pages
+        pages.firstOrNull()?.let(::frontLoaded)
+    }
+
+    private fun frontLoaded(page: ReaderPage): Unit = synchronized(measurements) {
+        val front = window.value.firstOrNull()
+        if (front == null || front.base !== page.base || !front.isLoaded || !engine.settings.enabled.value) {
+            return@synchronized
+        }
+        val entry = measurement(page)
+        if (entry.done || entry.started != null) return@synchronized
+        val now = Timings.now()
+        engine.timings.startReading(now)
+        entry.started = now
+        if (entry.handed) delivered(entry, now)
+    }
+
+    private fun delivered(entry: Measurement, now: Long) {
+        val started = entry.started ?: return
+        entry.timing.update {
+            ahead = pipelineEnd?.let { it <= started } == true && !abandoned
+            cached = pipelineStart == null && !abandoned
+            waitMs = if (ahead || cached) 0 else entry.waited + now - started
+        }
+        entry.started = null
+        entry.done = true
+        entry.timing.delivered(now)
+        entry.timing.publish(logNow = !entry.repairPending)
+    }
+
+    private fun measuring(page: ReaderPage, key: String): Measurement = synchronized(measurements) {
+        frontLoaded(page)
+        measurement(page).also { it.timing.update { this.key = key.take(12) } }
+    }
+
     private var worker: Job? = null
     private var unloadJob: Job? = null
     private var isReaderOpen = false
@@ -128,7 +205,17 @@ object ReaderTranslation {
             val bytes = original().use { it.readBytes() }
             val translated = try {
                 val key = engine.key(bytes)
-                engine.cached(key, page.mangaId)?.let { draw(key, bytes, it) }
+                engine.cached(key, page.mangaId)?.let { translation ->
+                    val entry = measuring(page, key)
+                    entry.timing.describe(translation)
+                    draw(key, bytes, translation, entry.timing)?.also { image ->
+                        entry.timing.update { outputBytes = image.size }
+                        synchronized(measurements) {
+                            entry.handed = true
+                            if (window.value.firstOrNull()?.base === page.base) delivered(entry, Timings.now())
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR, e)
                 null
@@ -182,12 +269,12 @@ object ReaderTranslation {
         isReaderOpen = true
         unloadJob?.cancel()
         failed.clear()
-        window.value = pages.drop(index.coerceAtLeast(0)).take(1 + engine.settings.pagesAhead.value)
+        changeWindow(pages.drop(index.coerceAtLeast(0)).take(1 + engine.settings.pagesAhead.value))
         if (worker?.isActive != true) worker = scope.launch { work() }
     }
 
     fun pause() {
-        window.value = emptyList()
+        changeWindow(emptyList())
     }
 
     /** 離開閱讀器：一分鐘內沒有回來就放掉模型佔用的記憶體。 */
@@ -219,6 +306,7 @@ object ReaderTranslation {
      * 其他情況把它們當成還沒換過，下一次 [focus] 翻好後就會重新顯示。
      */
     fun onSettingsChanged() {
+        synchronized(measurements) { measurements.clear() }
         finished.clear()
         failed.clear()
         prepared.clear()
@@ -241,6 +329,12 @@ object ReaderTranslation {
      * 翻譯在 NPU 上時處理器有空：同時先讀後面幾頁的字，輪到它們時就只剩翻譯。
      */
     private suspend fun work() = coroutineScope {
+        launch {
+            window.flatMapLatest { pages ->
+                val front = pages.firstOrNull()
+                front?.statusFlow?.map { front } ?: flowOf(null)
+            }.filterNotNull().collect(::frontLoaded)
+        }
         launch { each({ it !in finished && it !in failed }, ::process) }
         launch { each({ it in unrepaired }, ::repair) }
         launch {
@@ -293,21 +387,36 @@ object ReaderTranslation {
             }
             prepared += page
             val image = image(page)
+            val entry = image?.let { measuring(page, it.key) }
             val translation = image?.let {
-                engine.cached(it.key, page.mangaId) ?: translate(it, page.mangaId, previous(page)) {
+                engine.cached(it.key, page.mangaId) ?: translate(it, page.mangaId, previous(page), entry!!.timing) {
                     _status.value = Status.Translating(page.number)
                 }
             }
             finished += page
             _status.value = Status.Idle
+            if (translation != null) entry?.timing?.describe(translation)
             if (image == null || translation == null || translation.blocks.isEmpty()) {
+                synchronized(measurements) {
+                    val empty = entry ?: measurement(page)
+                    empty.started = null
+                    empty.done = true
+                    if (translation != null) empty.timing.publish()
+                }
                 // 改了設定之後變成沒有東西要翻：把舊譯文換回原圖
                 val old = synchronized(stale) { stale.filter { it.base === page } }
                 withContext(NonCancellable) { old.forEach { reload(it) } }
                 return
             }
-            if (engine.needsRepair(image.key, translation)) unrepaired += page
-            show(page, image, translation) { !it }
+            val needsRepair = engine.needsRepair(image.key, translation)
+            val measured = checkNotNull(entry)
+            synchronized(measurements) {
+                measured.repairPending = needsRepair
+                measured.completed = true
+                measured.timing.publish(logNow = window.value.none { it.base === page.base })
+            }
+            if (needsRepair) unrepaired += page
+            show(page, image, translation, measured.timing) { !it }
         } catch (e: CancellationException) {
             _status.value = Status.Idle
             throw e
@@ -324,10 +433,17 @@ object ReaderTranslation {
         attempt(page) {
             val image = image(page) ?: return@attempt
             val translation = engine.cached(image.key, page.mangaId) ?: return@attempt
-            if (engine.repair(image.key, translation) { decode(image.bytes) }) {
+            val entry = synchronized(measurements) { measurements[page.base] }
+            if (engine.repair(image.key, translation, entry?.timing) { decode(image.bytes) }) {
                 // 畫好的是簡單補過的，換成補好的
                 drawn.remove(image.key)
-                show(page, image, translation) { true }
+                show(page, image, translation, entry?.timing) { true }
+            }
+            synchronized(measurements) {
+                if (entry != null) {
+                    entry.repairPending = false
+                    if (entry.done) entry.timing.publish()
+                }
             }
         }
         // 讀者翻走而沒補完的不會到這裡：翻回來時再補
@@ -337,7 +453,11 @@ object ReaderTranslation {
 
     private suspend fun read(page: ReaderPage) = attempt(page) {
         val image = image(page) ?: return@attempt
-        if (engine.cached(image.key, page.mangaId) == null) engine.read(image.key) { decodeStill(image.bytes) }
+        if (engine.cached(image.key, page.mangaId) == null) {
+            val timing = measuring(page, image.key).timing
+            timing.beginPipeline(image.key)
+            engine.read(image.key, timing) { decodeStill(image.bytes) }
+        }
     }
 
     /** 失敗了也不影響閱讀的工作：只留紀錄。 */
@@ -360,6 +480,7 @@ object ReaderTranslation {
         page: ReaderPage,
         image: Image,
         translation: PageTranslation,
+        timing: Timings.Record?,
         replace: (Boolean) -> Boolean,
     ) {
         val pages = synchronized(shown) { shown.filter { it.key.base === page && replace(it.value) }.keys.toList() }
@@ -367,7 +488,7 @@ object ReaderTranslation {
         // 讀者剛好在這時翻走也要做完：這一頁不會再處理一次，停在一半就會一直是原圖或讀取中
         withContext(NonCancellable) {
             // 先畫好再換，讀者就不會看到讀取中的圈圈
-            draw(image.key, image.bytes, translation)
+            draw(image.key, image.bytes, translation, timing)
             pages.forEach { reload(it) }
         }
     }
@@ -385,13 +506,15 @@ object ReaderTranslation {
         image: Image,
         manga: Long?,
         previous: PageTranslation?,
+        timing: Timings.Record,
         onStart: () -> Unit,
     ): PageTranslation? {
         engine.cached(image.key, manga)?.let { return it }
+        timing.beginPipeline(image.key)
         onStart()
         return coroutineScope {
-            launch { engine.warmUp(manga) }
-            engine.translate(image.key, manga, previous) { decodeStill(image.bytes) }
+            launch { engine.warmUp(manga, timing) }
+            engine.translate(image.key, manga, previous, timing) { decodeStill(image.bytes) }
         }
     }
 
@@ -400,18 +523,34 @@ object ReaderTranslation {
      * 背景另外用 [repairInBackground] 補，不用等它補完才翻下一頁。
      */
     suspend fun translateInBackground(page: ReaderPage, manga: Long, previous: PageTranslation?): PageTranslation? =
-        image(page)?.let { translate(it, manga, previous) {} }
+        image(page)?.let { image ->
+            val timing = backgroundTiming(page)
+            translate(image, manga, previous, timing) {}?.also {
+                timing.update { key = image.key.take(12) }
+                timing.describe(it)
+                timing.publish(logNow = !engine.needsRepair(image.key, it))
+            }
+        }
 
     suspend fun readInBackground(page: ReaderPage, manga: Long) {
         if (!engine.canReadAhead) return
         val image = image(page) ?: return
-        if (engine.cached(image.key, manga) == null) engine.read(image.key) { decodeStill(image.bytes) }
+        if (engine.cached(image.key, manga) == null) {
+            val timing = backgroundTiming(page)
+            timing.beginPipeline(image.key)
+            engine.read(image.key, timing) { decodeStill(image.bytes) }
+        }
     }
 
     suspend fun repairInBackground(page: ReaderPage, translation: PageTranslation) {
-        if (!engine.settings.repairBackground.value) return
-        val image = image(page) ?: return
-        engine.repair(image.key, translation) { decode(image.bytes) }
+        val timing = synchronized(backgroundTimings) { backgroundTimings[page] }
+        try {
+            if (!engine.settings.repairBackground.value) return
+            val image = image(page) ?: return
+            engine.repair(image.key, translation, timing) { decode(image.bytes) }
+        } finally {
+            timing?.publish()
+        }
     }
 
     private suspend fun reload(page: ReaderPage) = withContext(Dispatchers.Main) {
@@ -422,14 +561,44 @@ object ReaderTranslation {
         if (page.status == Page.State.LoadPage) page.status = Page.State.Ready
     }
 
-    private fun draw(key: String, bytes: ByteArray, translation: PageTranslation): ByteArray? {
+    private fun Timings.Record.beginPipeline(imageKey: String) = update {
+        key = imageKey.take(12)
+        if (pipelineStart == null) pipelineStart = Timings.now()
+    }
+
+    private fun Timings.Record.describe(translation: PageTranslation) = update {
+        width = translation.width
+        height = translation.height
+        if (pipelineStart == null) blocks = translation.blocks.size
+        if (model == "-") model = engine.settings.model.value.id
+    }
+
+    private fun draw(
+        key: String,
+        bytes: ByteArray,
+        translation: PageTranslation,
+        timing: Timings.Record?,
+    ): ByteArray? {
         if (translation.blocks.isEmpty()) return null
         drawn[key]?.let { (drawnFrom, image) -> if (drawnFrom == translation) return image }
-        val bitmap = decode(bytes) ?: return null
+        val decoding = Timings.now()
+        val bitmap = decode(bytes)
+        timing?.update { decodeMs += Timings.now() - decoding }
+        if (bitmap == null) return null
         if (bitmap.width != translation.width || bitmap.height != translation.height) return null
         val output = ByteArrayOutputStream(bytes.size)
-        engine.render(key, bitmap, translation).compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)
-        return output.toByteArray().also { drawn.put(key, translation to it) }
+        val rendering = Timings.now()
+        val rendered = engine.render(key, bitmap, translation)
+        val encoding = Timings.now()
+        rendered.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)
+        return output.toByteArray().also { result ->
+            timing?.update {
+                renderMs += encoding - rendering
+                encodeMs += Timings.now() - encoding
+                outputBytes = result.size
+            }
+            drawn.put(key, translation to result)
+        }
     }
 
     /** 會動的圖片不翻。 */

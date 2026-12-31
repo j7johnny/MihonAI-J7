@@ -110,4 +110,9 @@
     <string name="mihonai_npu_taken">這次開 App 已經用 NPU 辨識文字，重新開啟 App 後翻譯才會用 NPU</string>
     <string name="mihonai_npu_copied">已複製 NPU 的診斷資訊</string>
     <string name="mihonai_npu_tap">點一下複製診斷資訊</string>
+    <string name="mihonai_timings">速度紀錄</string>
+    <string name="mihonai_timings_empty">開啟翻譯讀幾頁，就能量到等待時間。</string>
+    <string name="mihonai_timings_summary">%1$d 頁 · %2$d%% 不用等 · 要等的頁一半在 %3$s 秒內、九成在 %4$s 秒內 · 點一下複製完整報告</string>
+    <string name="mihonai_timings_copied">已複製速度報告</string>
+    <string name="mihonai_timings_clear">清除速度紀錄</string>
 </resources>

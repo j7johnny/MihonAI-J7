@@ -25,6 +25,8 @@ internal object LlamaNative {
     /** 可以從別的執行緒呼叫；true 會讓進行中的 [nativeGenerate] 盡快回傳 null。 */
     external fun nativeCancel(handle: Long, cancel: Boolean)
 
+    external fun nativeLastStats(handle: Long): LongArray
+
     external fun nativeGenerate(
         handle: Long,
         prompt: ByteArray,

@@ -21,8 +21,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import mihonai.translation.Timings
 import mihonai.translation.llm.LlamaNative
 import mihonai.translation.llm.PromptFormat
+import mihonai.translation.llm.RequestStats
 import mihonai.translation.llm.TextGenerator
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
@@ -37,13 +39,17 @@ internal class GenieXGenerator private constructor(
 ) : TextGenerator {
 
     private sealed interface Event {
-        class Token(val text: String) : Event
-        class End(val error: Throwable?) : Event
+        class Token(val text: String, val arrived: Long) : Event
+        class End(val error: Throwable?, val finished: Long) : Event
     }
 
     private var proven = false
 
+    override var lastStats: RequestStats? = null
+        private set
+
     override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
+        lastStats = null
         if (npu.isHung) throw NpuException("NPU stuck")
         // 載入之後第一次執行最容易出事，留下記號
         if (!proven) npu.mark("first run of $name")
@@ -63,13 +69,14 @@ internal class GenieXGenerator private constructor(
         }
         val events = LinkedBlockingQueue<Event>()
         LlamaNative.nativeNpuSleepWait()
+        val started = Timings.now()
         val job = generating.launch {
             var error: Throwable? = null
             try {
                 llm.reset()
                 llm.generateStreamFlow(prompt = prompt, config = config).collect { result ->
                     when (result) {
-                        is LlmStreamResult.Token -> events.put(Event.Token(result.text))
+                        is LlmStreamResult.Token -> events.put(Event.Token(result.text, Timings.now()))
                         is LlmStreamResult.Error -> error = result.throwable
                         is LlmStreamResult.Completed -> {}
                     }
@@ -77,16 +84,24 @@ internal class GenieXGenerator private constructor(
             } catch (t: Throwable) {
                 error = t
             }
-            events.put(Event.End(error))
+            events.put(Event.End(error, Timings.now()))
         }
 
         val out = StringBuilder()
+        var tokens = 0L
+        var first: Long? = null
+        var finished: Long? = null
         try {
             while (true) {
                 val limit = if (out.isEmpty()) NpuPlan.firstTokenTimeout(bytes) else NpuPlan.nextTokenTimeout(bytes)
                 when (val event = events.await(limit) ?: throw npu.hang("generating with $name")) {
-                    is Event.Token -> out.append(event.text)
+                    is Event.Token -> {
+                        if (first == null) first = event.arrived
+                        tokens++
+                        out.append(event.text)
+                    }
                     is Event.End -> {
+                        finished = event.finished
                         event.error?.let { throw NpuException("$name: ${it.message}", it) }
                         return out.toString()
                     }
@@ -99,6 +114,15 @@ internal class GenieXGenerator private constructor(
                 if (!awaitIdle(STOP_TIMEOUT_MS) { job.isCompleted }) npu.hang("stopping $name")
             }
             throw e
+        } finally {
+            val end = finished ?: Timings.now()
+            lastStats = RequestStats(
+                generatedTokens = tokens,
+                firstTokenMs = first?.minus(started),
+                generationMs = first?.let { end - it } ?: 0,
+                requestMs = end - started,
+                estimated = true,
+            )
         }
     }
 

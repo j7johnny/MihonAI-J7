@@ -1,6 +1,7 @@
 package mihonai.translation.llm
 
 import kotlinx.serialization.Serializable
+import mihonai.translation.Timings
 
 /** 一句原文和它的譯文。 */
 data class TranslatedLine(val source: String, val target: String)
@@ -20,11 +21,12 @@ internal class LocalLlm(
         lines: List<String>,
         previous: List<TranslatedLine> = emptyList(),
         terms: List<Term> = emptyList(),
+        timing: Timings.Record? = null,
     ): List<String> {
         val done = previous.takeLast(HISTORY_LINES).toMutableList()
         val out = ArrayList<String>(lines.size)
         for (batch in batches(lines, format.linesTogether)) {
-            val targets = translateBatch(batch, done, terms)
+            val targets = translateBatch(batch, done, terms, timing, retry = false)
             out += targets
             batch.zip(targets) { source, target -> done += TranslatedLine(source, target) }
         }
@@ -39,26 +41,66 @@ internal class LocalLlm(
         lines: List<String>,
         history: List<TranslatedLine>,
         terms: List<Term>,
+        timing: Timings.Record?,
+        retry: Boolean,
     ): List<String> {
-        if (lines.size == 1) return listOf(translateLine(lines.single(), history, terms))
-        val together = format.parse(generate(lines, history, terms), lines.size)
+        if (lines.size == 1) return listOf(translateLine(lines.single(), history, terms, timing, retry))
+        val together = format.parse(generate(lines, history, terms, timing, retry), lines.size)
         if (together?.size == lines.size) return together
         val (first, second) = lines.chunked((lines.size + 1) / 2)
-        val done = translateBatch(first, history, terms)
-        return done + translateBatch(second, history + first.zip(done, ::TranslatedLine), terms)
+        val done = translateBatch(first, history, terms, timing, retry = true)
+        return done + translateBatch(second, history + first.zip(done, ::TranslatedLine), terms, timing, retry = true)
     }
 
     /** 只有一句時，輸出好幾行或長得不合理，就是把前文也翻了一次：不給前文再翻。 */
-    private suspend fun translateLine(line: String, history: List<TranslatedLine>, terms: List<Term>): String {
-        val target = format.parse(generate(listOf(line), history, terms), 1).orEmpty()
+    private suspend fun translateLine(
+        line: String,
+        history: List<TranslatedLine>,
+        terms: List<Term>,
+        timing: Timings.Record?,
+        retry: Boolean,
+    ): String {
+        val target = format.parse(generate(listOf(line), history, terms, timing, retry), 1).orEmpty()
         val repeatsHistory = target.size > 1 || target.sumOf { it.length } > line.length * 2 + 8
         if (history.isEmpty() || !repeatsHistory) return target.joinToString("")
-        return format.parse(generate(listOf(line), emptyList(), terms), 1)?.joinToString("").orEmpty()
+        val withoutHistory = generate(listOf(line), emptyList(), terms, timing, retry = true)
+        return format.parse(withoutHistory, 1)?.joinToString("").orEmpty()
     }
 
-    private suspend fun generate(lines: List<String>, history: List<TranslatedLine>, terms: List<Term>): String {
+    private suspend fun generate(
+        lines: List<String>,
+        history: List<TranslatedLine>,
+        terms: List<Term>,
+        timing: Timings.Record?,
+        retry: Boolean,
+    ): String {
         val maxTokens = (lines.sumOf { it.length } * 2 + 32).coerceAtMost(MAX_OUTPUT_TOKENS)
-        return generator.generate(format.prompt(lines, history.takeLast(HISTORY_LINES), terms), maxTokens, format)
+        val prompt = format.prompt(lines, history.takeLast(HISTORY_LINES), terms)
+        timing?.update {
+            requests++
+            if (retry) retries++
+            promptChars += prompt.length
+            if (backend == "npu") npuRequests++
+        }
+        try {
+            return generator.generate(prompt, maxTokens, format)
+        } finally {
+            generator.lastStats?.let { stats ->
+                timing?.update {
+                    promptTokens += stats.promptTokens
+                    reusedTokens += stats.reusedTokens
+                    if (stats.estimated) {
+                        estimatedTokens += stats.generatedTokens
+                        npuRequestMs += stats.requestMs
+                    } else {
+                        generatedTokens += stats.generatedTokens
+                    }
+                    promptDecodeMs += stats.promptDecodeMs
+                    if (firstTokenMs == null) firstTokenMs = stats.firstTokenMs
+                    generationMs += stats.generationMs
+                }
+            }
+        }
     }
 
     companion object {

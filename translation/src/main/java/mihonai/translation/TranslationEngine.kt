@@ -68,6 +68,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     val glossaries = GlossaryStore(context)
 
     val npu = Npu(context)
+    val timings = Timings()
 
     private val converter = OpenCC(context.assets)
     private val renderer = PageRenderer()
@@ -146,19 +147,30 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
      * 先把一頁的字讀好，之後 [translate] 就不用等。
      * [decode] 需要圖片時才會呼叫；回傳 null 代表這張圖不能翻（例如動畫），這裡也回傳 false。
      */
-    suspend fun read(key: String, decode: () -> Bitmap?): Boolean = reading(key, decode) != null
+    suspend fun read(key: String, timing: Timings.Record? = null, decode: () -> Bitmap?): Boolean =
+        reading(key, timing, decode) != null
 
-    private suspend fun reading(key: String, decode: () -> Bitmap?): Reading? {
+    private suspend fun reading(key: String, timing: Timings.Record?, decode: () -> Bitmap?): Reading? {
         // 選項改了，讀出來的分段會不同
         val id = "$key-${settings.detectBubbles.value}"
         readings[id]?.let { return it }
         return cpu.withLock {
             readings[id]?.let { return@withLock it }
             withContext(Dispatchers.Default) {
-                val pixels = decode()?.toPixels() ?: return@withContext null
+                val decoding = Timings.now()
+                val bitmap = decode()
+                timing?.update { decodeMs += Timings.now() - decoding }
+                val pixels = bitmap?.toPixels() ?: return@withContext null
                 val started = SystemClock.elapsedRealtime()
-                val blocks = pageReader().read(pixels)
-                    .filterNot { settings.skipArtwork.value && renderer.isOnArtwork(pixels, it) }
+                val allBlocks = pageReader(timing).read(pixels)
+                val ocrElapsed = Timings.now() - started
+                val blocks = allBlocks.filterNot { settings.skipArtwork.value && renderer.isOnArtwork(pixels, it) }
+                timing?.update {
+                    width = pixels.width
+                    height = pixels.height
+                    this.blocks = blocks.size
+                    ocrMs += ocrElapsed
+                }
                 Log.i(TAG, "${blocks.size} blocks: OCR ${SystemClock.elapsedRealtime() - started} ms")
                 Reading(pixels.width, pixels.height, blocks).also { if (isCurrent(key)) readings.put(id, it) }
             }
@@ -169,12 +181,12 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
      * 載入翻譯模型要好幾秒：第一頁還在讀字時就先開始。
      * 只對翻過的漫畫這樣做，本來就是中文的不需要翻譯模型，不要白白佔用記憶體。
      */
-    suspend fun warmUp(manga: Long?) {
+    suspend fun warmUp(manga: Long?, timing: Timings.Record? = null) {
         if (manga == null || !glossaries.get(manga).value.translated) return
         translating.withLock {
             withContext(Dispatchers.Default) {
                 try {
-                    llm(settings.model.value)
+                    llm(settings.model.value, timing)
                 } catch (e: IOException) {
                     Log.w(TAG, "Cannot load the model yet", e)
                 } catch (e: IllegalStateException) {
@@ -194,16 +206,17 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         key: String,
         manga: Long? = null,
         previous: PageTranslation? = null,
+        timing: Timings.Record? = null,
         decode: () -> Bitmap?,
     ): PageTranslation? {
         cached(key, manga)?.let { return it }
-        val reading = reading(key, decode) ?: return null
-        return translating.withLock {
-            cached(key, manga)?.let { return@withLock it }
+        val reading = reading(key, timing, decode) ?: return null
+        return translating.withLlmTiming(timing) {
+            cached(key, manga)?.let { return@withLlmTiming it }
             withContext(Dispatchers.Default) {
                 // 用語字典第一次載入要零點幾秒，趁模型在翻譯時準備好
                 launch { converter.warmUp() }
-                translate(key, reading, manga, previous)
+                translate(key, reading, manga, previous, timing)
             }
         }
     }
@@ -213,6 +226,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         reading: Reading,
         manga: Long?,
         previous: PageTranslation?,
+        timing: Timings.Record?,
     ): PageTranslation {
         val spec = settings.model.value
         val started = SystemClock.elapsedRealtime()
@@ -223,7 +237,15 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             reading.blocks.filter { isWorthTranslating(it.text) }
         }
         val terms = terms(manga, wanted.map { it.text })
-        val targets = translate(spec, wanted.map { it.text }, previous, terms)
+        timing?.update {
+            width = reading.width
+            height = reading.height
+            blocks = reading.blocks.size
+            lines = wanted.size
+            sourceChars = wanted.sumOf { it.text.length }
+            model = spec.id
+        }
+        val targets = translate(spec, wanted.map { it.text }, previous, terms, timing)
         Log.i(TAG, "${wanted.size} blocks: LLM ${SystemClock.elapsedRealtime() - started} ms")
         // 模型照抄的（英文招牌、記號）不用重畫，保留原圖比較好看
         val changed = wanted.zip(targets).filter { (block, target) -> normalized(target) != normalized(block.text) }
@@ -243,6 +265,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         val used = terms.filter { term -> translated.any { term.source in it.source } }
         return PageTranslation(reading.width, reading.height, translated, used).also {
             if (isCurrent(key)) save(key, it)
+            timing?.update { pipelineEnd = Timings.now() }
         }
     }
 
@@ -259,18 +282,19 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         lines: List<String>,
         previous: PageTranslation?,
         terms: List<Term>,
+        timing: Timings.Record?,
     ): List<String> {
         if (lines.isEmpty()) return emptyList()
         val history = previous?.blocks.orEmpty().map { TranslatedLine(it.source, it.raw) }
         return try {
-            generate(spec, lines, history, terms)
+            generate(spec, lines, history, terms, timing)
         } catch (e: NpuException) {
             // NPU 中途出錯：這個模型接下來都改用 CPU，這一頁重翻
             Log.w(TAG, "NPU failed, using CPU", e)
             npu.report("${spec.name}: ${e.message}")
             npuRejected += spec.id
             unloadLlm()
-            generate(spec, lines, history, terms)
+            generate(spec, lines, history, terms, timing)
         }
     }
 
@@ -279,10 +303,44 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         lines: List<String>,
         history: List<TranslatedLine>,
         terms: List<Term>,
+        timing: Timings.Record?,
     ): List<String> {
-        val model = llm(spec)
-        if (llm?.onNpu == true) return model.translate(lines, history, terms)
-        return cpu.withLock { model.translate(lines, history, terms) }
+        val model = llm(spec, timing)
+        val onNpu = llm?.onNpu == true
+        suspend fun run(): List<String> {
+            val started = Timings.now()
+            timing?.update { backend = if (onNpu) "npu" else "cpu" }
+            try {
+                return model.translate(lines, history, terms, timing)
+            } finally {
+                timing?.update {
+                    llmMs += Timings.now() - started
+                    backend = if (npuRequests > 0 && !onNpu) {
+                        "npu+cpu"
+                    } else if (onNpu) {
+                        "npu"
+                    } else {
+                        "cpu"
+                    }
+                }
+            }
+        }
+        if (onNpu) return run()
+        return cpu.withLlmTiming(timing) { run() }
+    }
+
+    private suspend inline fun <T> Mutex.withLlmTiming(timing: Timings.Record?, action: () -> T): T {
+        val waiting = Timings.now()
+        var acquired = false
+        try {
+            return withLock {
+                acquired = true
+                timing?.update { llmWaitMs += Timings.now() - waiting }
+                action()
+            }
+        } finally {
+            if (!acquired) timing?.update { llmWaitMs += Timings.now() - waiting }
+        }
     }
 
     /** 背景還沒補好時先用簡單的補法，不讓讀者等。 */
@@ -303,7 +361,12 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         settings.repairBackground.value && page.blocks.isNotEmpty() && !patchFile(key).exists()
 
     /** 補好 [page] 的背景並存起來（別的地方先補好了就直接用）。回傳有沒有補了什麼。[decode] 和 [read] 的相同。 */
-    suspend fun repair(key: String, page: PageTranslation, decode: () -> Bitmap?): Boolean = repairing.withLock {
+    suspend fun repair(
+        key: String,
+        page: PageTranslation,
+        timing: Timings.Record? = null,
+        decode: () -> Bitmap?,
+    ): Boolean = repairing.withLock {
         if (!needsRepair(key, page)) return@withLock !patches(key).isNullOrEmpty()
         withContext(Dispatchers.Default) {
             val started = SystemClock.elapsedRealtime()
@@ -314,6 +377,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                     cpu.withLock { Patch(hole.left, hole.top, inpainter().fill(hole.image, hole.mask)) }
                 }
                 PatchFile.write(patchFile(key), patches)
+                timing?.update { this.patches = patches.size }
                 Log.i(TAG, "${patches.size} patches: ${SystemClock.elapsedRealtime() - started} ms")
                 patches.isNotEmpty()
             } catch (e: OrtException) {
@@ -322,6 +386,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             } catch (e: IOException) {
                 Log.w(TAG, "Cannot save the background", e)
                 false
+            } finally {
+                timing?.update { repairMs = (repairMs ?: 0) + Timings.now() - started }
             }
         }
     }
@@ -378,7 +444,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     private fun usesNpu(spec: LlmSpec) = wantsNpu(spec) && npu.claim(Npu.User.TRANSLATION)
 
-    private fun pageReader(): PageReader {
+    private fun pageReader(timing: Timings.Record?): PageReader {
         val spec = settings.ocr.value
         // 翻譯花的時間比文字辨識多得多，而兩個不能一起放上 NPU（見 Npu.claim）：翻譯模型能用就讓給它
         val onNpu = settings.useNpu.value && npu.isUsable &&
@@ -388,7 +454,10 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             unloadReader()
             LoadedReader(spec, onNpu).also { reader = it }
         }
-        return PageReader(loaded.reader, rereadsVertical, ::findBubbles)
+        return PageReader(loaded.reader, rereadsVertical) {
+            val started = Timings.now()
+            findBubbles(it).also { timing?.update { bubbleMs += Timings.now() - started } }
+        }
     }
 
     private fun findBubbles(image: Pixels): Bubbles? {
@@ -403,10 +472,19 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         }
     }
 
-    private fun llm(spec: LlmSpec): LocalLlm {
+    private fun llm(spec: LlmSpec, timing: Timings.Record?): LocalLlm {
         val onNpu = usesNpu(spec)
         if (!onNpu && wantsNpu(spec)) npu.report(context.getString(R.string.mihonai_npu_taken))
         llm?.let { if (it.id == spec.id && it.onNpu == onNpu) return it.llm }
+        val started = Timings.now()
+        try {
+            return loadLlm(spec, onNpu)
+        } finally {
+            timing?.update { llmLoadMs += Timings.now() - started }
+        }
+    }
+
+    private fun loadLlm(spec: LlmSpec, onNpu: Boolean): LocalLlm {
         unloadLlm()
         val memory = ActivityManager.MemoryInfo()
         context.getSystemService<ActivityManager>()!!.getMemoryInfo(memory)

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <memory>
@@ -137,6 +138,7 @@ struct Session {
     llama_batch_ext * batch = nullptr;
     std::vector<llama_token> cached;  // KV cache 裡目前的 token；下一個請求開頭相同的部分不必重算
     std::atomic<bool> cancel{false};
+    jlong stats[6] = {};
 
     ~Session() {
         if (batch) llama_batch_ext_free(batch);
@@ -248,12 +250,27 @@ Java_mihonai_translation_llm_LlamaNative_nativeCancel(JNIEnv *, jobject, jlong h
     reinterpret_cast<Session *>(handle)->cancel.store(cancel == JNI_TRUE);
 }
 
+JNIEXPORT jlongArray JNICALL
+Java_mihonai_translation_llm_LlamaNative_nativeLastStats(JNIEnv * env, jobject, jlong handle) {
+    auto * s = reinterpret_cast<Session *>(handle);
+    jlongArray result = env->NewLongArray(6);
+    if (result) env->SetLongArrayRegion(result, 0, 6, s->stats);
+    return result;
+}
+
 // 文字用 UTF-8 的 byte[] 傳遞：jstring 是 modified UTF-8，表情符號會壞掉。被取消時回傳 null。
 JNIEXPORT jbyteArray JNICALL
 Java_mihonai_translation_llm_LlamaNative_nativeGenerate(JNIEnv * env, jobject, jlong handle, jbyteArray jprompt,
                                                         jint max_tokens, jfloat temperature, jint top_k,
                                                         jfloat top_p, jfloat repeat_penalty) {
     auto * s = reinterpret_cast<Session *>(handle);
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    const auto ms = [](auto duration) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(duration).count();
+    };
+    std::fill_n(s->stats, 6, 0);
+    s->stats[4] = -1;
     const llama_vocab * vocab = llama_model_get_vocab(s->model);
 
     std::string prompt((size_t) env->GetArrayLength(jprompt), '\0');
@@ -290,15 +307,22 @@ Java_mihonai_translation_llm_LlamaNative_nativeGenerate(JNIEnv * env, jobject, j
         return nullptr;
     };
 
+    s->stats[0] = (jlong) tokens.size();
+    s->stats[1] = (jlong) keep;
+    const auto prompt_started = Clock::now();
     const Hurry hurry(s->pool->threads());
     for (size_t at = keep; at < tokens.size();) {
         const size_t count = std::min<size_t>(kBatch, tokens.size() - at);
-        if (s->cancel.load() || decode(s, tokens.data() + at, count, at, at + count == tokens.size()) != 0) return fail();
+        if (s->cancel.load() || decode(s, tokens.data() + at, count, at, at + count == tokens.size()) != 0) {
+            s->stats[3] = ms(Clock::now() - prompt_started);
+            return fail();
+        }
         s->cached.insert(s->cached.end(), tokens.begin() + (long) at, tokens.begin() + (long) (at + count));
         at += count;
         hurry.still_working();
     }
 
+    s->stats[3] = ms(Clock::now() - prompt_started);
     llama_sampler * sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(sampler, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, repeat_penalty, 0, 0));
     llama_sampler_chain_add(sampler, llama_sampler_init_top_k(top_k));
@@ -308,9 +332,14 @@ Java_mihonai_translation_llm_LlamaNative_nativeGenerate(JNIEnv * env, jobject, j
 
     std::string out;
     bool ok = true;
+    auto first = Clock::time_point{};
     for (int i = 0; i < max_tokens; i++) {
         const llama_token token = llama_sampler_sample(sampler, s->ctx, -1);
         if (llama_vocab_is_eog(vocab, token) || llama_vocab_is_control(vocab, token)) break;
+        if (s->stats[2]++ == 0) {
+            first = Clock::now();
+            s->stats[4] = ms(first - started);
+        }
         char piece[256];
         const int32_t len = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
         if (len > 0) out.append(piece, (size_t) len);
@@ -321,6 +350,7 @@ Java_mihonai_translation_llm_LlamaNative_nativeGenerate(JNIEnv * env, jobject, j
         s->cached.push_back(token);
         hurry.still_working();
     }
+    if (s->stats[2] > 0) s->stats[5] = ms(Clock::now() - first);
     llama_sampler_free(sampler);
     if (!ok) return fail();
 

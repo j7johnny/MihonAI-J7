@@ -110,4 +110,9 @@
     <string name="mihonai_npu_taken">The NPU was already used for text recognition; restart the app to use it for translation</string>
     <string name="mihonai_npu_copied">NPU diagnostics copied</string>
     <string name="mihonai_npu_tap">Tap to copy diagnostics</string>
+    <string name="mihonai_timings">Speed records</string>
+    <string name="mihonai_timings_empty">Read a few pages with translation on to measure waiting time.</string>
+    <string name="mihonai_timings_summary">%1$d pages · %2$d%% without waiting · of the rest, half within %3$s s and 90%% within %4$s s · tap to copy the full report</string>
+    <string name="mihonai_timings_copied">Speed report copied</string>
+    <string name="mihonai_timings_clear">Clear speed records</string>
 </resources>

@@ -151,6 +151,44 @@ private fun TranslationSettings() {
     }
 
     Header(R.string.mihonai_header_speed)
+    var timingSummary by remember { mutableStateOf(engine.timings.summary()) }
+    ListItem(
+        modifier = Modifier.clickable {
+            timingSummary = engine.timings.summary()
+            val device = "device=${Build.MODEL} chip=${engine.npu.chip} sdk=${Build.VERSION.SDK_INT}\n" +
+                "model=${model.id} ocr=${ocr.id} useNpu=$useNpu npuState=$npuState\n" +
+                "pagesAhead=$pagesAhead detectBubbles=$detectBubbles " +
+                "repairBackground=$repairBackground skipArtwork=$skipArtwork"
+            val report = engine.timings.report(device)
+            context.getSystemService<ClipboardManager>()!!
+                .setPrimaryClip(ClipData.newPlainText(context.getString(R.string.mihonai_timings), report))
+            toast(R.string.mihonai_timings_copied)
+        },
+        headlineContent = { Text(stringResource(R.string.mihonai_timings)) },
+        supportingContent = {
+            val summary = timingSummary
+            Text(
+                if (summary.pages == 0) {
+                    stringResource(R.string.mihonai_timings_empty)
+                } else {
+                    stringResource(
+                        R.string.mihonai_timings_summary,
+                        summary.pages,
+                        (100 * summary.zeroWaitShare).roundToInt(),
+                        summary.medianMs?.let { "%.1f".format(it / 1000) } ?: "–",
+                        summary.p90Ms?.let { "%.1f".format(it / 1000.0) } ?: "–",
+                    )
+                },
+            )
+        },
+    )
+    ListItem(
+        modifier = Modifier.clickable {
+            engine.timings.clear()
+            timingSummary = engine.timings.summary()
+        },
+        headlineContent = { Text(stringResource(R.string.mihonai_timings_clear)) },
+    )
     val npuSummary = when (val state = npuState) {
         NpuState.Unsupported -> stringResource(R.string.mihonai_npu_unsupported)
         NpuState.Idle -> stringResource(R.string.mihonai_npu_summary)

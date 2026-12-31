@@ -81,8 +81,14 @@ class PromptFormatTest {
             override fun close() = Unit
         }
 
-        LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("一", "二")) shouldBe listOf("第 1 句", "第 2 句")
+        val timings = Timings(log = {})
+        val page = timings.record()
+        LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("一", "二"), timing = page) shouldBe
+            listOf("第 1 句", "第 2 句")
         prompts.size shouldBe 3
+        page.publish()
+        timings.snapshot().single().requests shouldBe 3
+        timings.snapshot().single().retries shouldBe 2
     }
 
     @Test
@@ -104,9 +110,14 @@ class PromptFormatTest {
             override fun close() = Unit
         }
 
-        LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("一", "二", "三")) shouldBe
+        val timings = Timings(log = {})
+        val page = timings.record()
+        LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("一", "二", "三"), timing = page) shouldBe
             listOf("一譯", "二譯", "三譯")
         asked shouldContainExactly listOf(listOf("一", "二", "三"), listOf("一", "二"), listOf("三"), listOf("三"))
+        page.publish()
+        timings.snapshot().single().requests shouldBe 4
+        timings.snapshot().single().retries shouldBe 3
     }
 
     @Test
