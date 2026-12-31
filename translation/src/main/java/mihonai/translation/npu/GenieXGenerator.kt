@@ -161,6 +161,8 @@ internal class GenieXGenerator private constructor(
         private const val INIT_TIMEOUT_MS = 60_000L
         private const val STOP_TIMEOUT_MS = 8_000L
         private const val SLICE_MS = 250L
+        private const val MEMORY_WAIT_MS = 8_000L
+        private const val MEMORY_POLL_MS = 500L
 
         private val generating = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -168,9 +170,18 @@ internal class GenieXGenerator private constructor(
         fun load(context: Context, npu: Npu, file: File, contextSize: Int, power: NpuPower): GenieXGenerator {
             val bytes = file.length()
             if (!NpuPlan.supportsFormat(file.name)) throw NpuException("Unsupported format: ${file.name}")
+            // 剛卸掉上一份（換供電模式、換模型）時，記憶體要一下子才會還回來：等一等再說不夠
             val memory = ActivityManager.MemoryInfo()
-            context.getSystemService<ActivityManager>()!!.getMemoryInfo(memory)
-            if (!NpuPlan.fits(bytes, memory.availMem)) throw NpuException("Not enough free memory for the NPU")
+            var waited = 0L
+            while (true) {
+                context.getSystemService<ActivityManager>()!!.getMemoryInfo(memory)
+                if (NpuPlan.fits(bytes, memory.availMem)) break
+                if (waited >= MEMORY_WAIT_MS) {
+                    throw NpuException("Not enough free memory for the NPU: ${memory.availMem / 1_000_000} MB free")
+                }
+                Thread.sleep(MEMORY_POLL_MS)
+                waited += MEMORY_POLL_MS
+            }
 
             return npu.guarded("loading ${file.name}") {
                 npu.run("GenieX init", INIT_TIMEOUT_MS) { initialize(context) }

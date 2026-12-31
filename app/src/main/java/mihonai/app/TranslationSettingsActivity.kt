@@ -175,6 +175,7 @@ private fun TranslationSettings(language: SourceLanguage?) {
                 } +
                 "sourceLanguage=${sourceLanguage?.code ?: "auto"} useNpu=$useNpu npuState=$npuState\n" +
                 "npuPower=${npuPower?.mode ?: "auto"} batteryC=${engine.heat.batteryC() ?: "-"}\n" +
+                "npuProblem=${npuProblem ?: "-"}\n" +
                 "pagesAhead=$pagesAhead detectBubbles=$detectBubbles " +
                 "repairBackground=$repairBackground skipArtwork=$skipArtwork"
             val report = engine.timings.report(device)

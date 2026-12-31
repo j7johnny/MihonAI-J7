@@ -739,22 +739,32 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         if (memory.totalMem < spec.minimumRam) throw NotEnoughMemoryException()
         val file = models.file(spec.file)
         if (power != null) {
-            var error: NpuException? = null
-            for (each in listOfNotNull(power, before).distinct()) {
+            val errors = ArrayList<String>()
+            // 要的那一種載不起來，就試原本用的、再試全速（加入供電模式之前一直用的），都不行才改用 CPU：
+            // 大模型在 CPU 上慢到不能用，不能因為一種模式不行就整個放棄 NPU
+            val attempts = listOfNotNull(power, before, NpuPower.FULL).distinct()
+                .filterNot { (spec.id to it) in powerRejected }.ifEmpty { listOf(NpuPower.FULL) }
+            for (each in attempts) {
                 try {
                     val generator = GenieXGenerator.load(context, npu, file, LocalLlm.CONTEXT_SIZE, each)
                     npu.active(spec.name)
                     Log.i(TAG, "${spec.name} on the NPU: ${each.mode}")
+                    // 換了一種才載起來的也要讓人知道
+                    if (errors.isNotEmpty()) {
+                        npu.report(
+                            "${spec.name}: ${errors.joinToString("; ")}; using ${each.mode}",
+                        )
+                    }
                     return LocalLlm(generator, spec.format).also { llm = LoadedLlm(spec.id, spec.name, each, it) }
                 } catch (e: NpuException) {
                     Log.w(TAG, "Cannot use the NPU for ${spec.name} (${each.mode})", e)
                     powerRejected += spec.id to each
-                    error = e
+                    errors += "${each.mode}: ${e.message}"
                     // 卡住了再試也沒有用
                     if (npu.isHung) break
                 }
             }
-            npu.report("${spec.name}: ${error?.message}")
+            npu.report("${spec.name}: ${errors.joinToString("; ")}")
             npuRejected += spec.id
         }
         // 卡在 NPU 上的那一份釋放不掉，記憶體不夠再載入一份的話，整個 App 會被系統關掉
