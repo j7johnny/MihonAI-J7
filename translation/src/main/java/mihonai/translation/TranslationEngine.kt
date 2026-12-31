@@ -81,13 +81,17 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     /** 拿著才能用 [llm]。 */
     private val translating = Mutex()
 
-    /** 會用滿處理器的工作一次只做一件，互搶只會更慢。拿著才能用 [reader]、[bubbles]、[inpainter]。 */
+    /** 會用滿處理器的工作一次只做一件，互搶只會更慢。拿著才能用 [readers]、[bubbles]、[inpainter]。 */
     private val cpu = Mutex()
 
     /** 同一頁的背景不要補兩次。 */
     private val repairing = Mutex()
 
-    private var reader: LoadedReader? = null
+    /**
+     * 每個語言各一份載入好的文字辨識。換去讀別的語言時不關原本的：
+     * 放在 NPU 上的那一份（只有日文會）關掉曾經讓 NPU 那一端中斷，其他的留著也省得來回重新載入。
+     */
+    private val readers = HashMap<SourceLanguage, LoadedReader>()
     private var llm: LoadedLlm? = null
     private var bubbles: BubbleDetector? = null
     private var inpainter: MiGan? = null
@@ -104,53 +108,63 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     val isSupported: Boolean get() = LocalLlm.isSupported
 
-    fun isReady(): Boolean =
-        isSupported && models.isInstalled(settings.ocr.value) && models.isInstalled(settings.model.value)
+    /** [language] 用的文字辨識和翻譯模型都裝好了。每個語言各選各的模型（見 [TranslationSettings.model]）。 */
+    fun isReady(language: SourceLanguage): Boolean = isSupported &&
+        models.isInstalled(settings.ocr(language).value) && models.isInstalled(settings.model(language).value)
 
     /** 圖片內容＋模型決定快取的鑰匙：同一張圖不管從哪個來源、哪個章節打開都不用重翻。 */
-    fun key(image: ByteArray): String {
+    fun key(image: ByteArray, language: SourceLanguage): String {
         val hash = MessageDigest.getInstance("SHA-256").digest(image).joinToString("") { "%02x".format(it) }
-        return "$hash-$setup"
+        return "$hash-${setup(language)}"
     }
 
-    /** 目前的模型組合。換了就是不同的譯文，要重新翻。 */
-    val setup: String get() {
-        val ocr = settings.ocr.value
-        // 預設的選擇不寫出來：之前翻好的快取才能繼續用
-        val reader = if (ocr == ModelCatalog.mangaOcr) "" else "-${ocr.id}"
-        val part = if (settings.skipArtwork.value) "-plain" else ""
-        val again = if (rereadsVertical) "-reread" else ""
-        return "${settings.model.value.id}$reader$again$part-v$CACHE_VERSION"
-    }
+    /** 原文是 [language] 時目前的模型組合。換了就是不同的譯文，要重新翻。 */
+    fun setup(language: SourceLanguage): String = setup(
+        settings.model(language).value.id,
+        settings.ocr(language).value,
+        rereadsVertical(language),
+        settings.skipArtwork.value,
+        language,
+    )
 
-    private val rereadsVertical get() = settings.rereadVertical.value && settings.ocr.value == ModelCatalog.mlKitOcr
+    private fun rereadsVertical(language: SourceLanguage) =
+        settings.rereadVertical.value && settings.ocr(language).value == ModelCatalog.mlKitOcr
 
     /** [key] 還符合現在的設定。做到一半改了設定的話，結果是新舊混合的，不能存。 */
-    private fun isCurrent(key: String) = key.endsWith("-$setup")
+    private fun isCurrent(key: String, language: SourceLanguage) = key.endsWith("-${setup(language)}")
 
-    /** 翻好的結果。[manga] 的對照表改過、而且這一頁用得到的話，當作還沒翻。 */
-    fun cached(key: String, manga: Long?): PageTranslation? = try {
+    /** 翻好的結果。[manga] 的對照表改過、而且這一頁用得到的話，當作還沒翻。[language] 要和算 [key] 時用的一樣。 */
+    fun cached(key: String, manga: Long?, language: SourceLanguage): PageTranslation? = try {
         cacheFile(key).takeIf { it.exists() }
             ?.let { json.decodeFromString<PageTranslation>(it.readText()) }
-            ?.takeIf { page -> page.terms == terms(manga, page.blocks.map { it.source }) }
+            ?.takeIf { page -> page.terms == terms(manga, page.blocks.map { it.source }, language) }
     } catch (_: IllegalArgumentException) {
         null
     }
 
-    private fun terms(manga: Long?, sources: List<String>): List<Term> =
-        manga?.let { glossaries.get(it).value.matching(sources) }.orEmpty()
+    private fun terms(manga: Long?, sources: List<String>, language: SourceLanguage): List<Term> =
+        manga?.let { glossaries.get(it).value.matching(sources, language) }.orEmpty()
 
     /** 翻譯時處理器有空，可以先讀後面幾頁（見 [read]）。 */
-    val canReadAhead: Boolean get() = wantsNpu(settings.model.value)
+    fun canReadAhead(language: SourceLanguage): Boolean = wantsNpu(settings.model(language).value, language)
 
     /**
-     * 先把一頁的字讀好，之後 [translate] 就不用等。
+     * 先把一頁的字讀好，之後 [translate] 就不用等。[language] 要和算 [key] 時用的一樣。
      * [decode] 需要圖片時才會呼叫；回傳 null 代表這張圖不能翻（例如動畫），這裡也回傳 false。
      */
-    suspend fun read(key: String, timing: Timings.Record? = null, decode: () -> Bitmap?): Boolean =
-        reading(key, timing, decode) != null
+    suspend fun read(
+        key: String,
+        language: SourceLanguage,
+        timing: Timings.Record? = null,
+        decode: () -> Bitmap?,
+    ): Boolean = reading(key, language, timing, decode) != null
 
-    private suspend fun reading(key: String, timing: Timings.Record?, decode: () -> Bitmap?): Reading? {
+    private suspend fun reading(
+        key: String,
+        language: SourceLanguage,
+        timing: Timings.Record?,
+        decode: () -> Bitmap?,
+    ): Reading? {
         // 選項改了，讀出來的分段會不同
         val id = "$key-${settings.detectBubbles.value}"
         readings[id]?.let { return it }
@@ -162,7 +176,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 timing?.update { decodeMs += Timings.now() - decoding }
                 val pixels = bitmap?.toPixels() ?: return@withContext null
                 val started = SystemClock.elapsedRealtime()
-                val allBlocks = pageReader(timing).read(pixels)
+                val allBlocks = pageReader(language, timing).read(pixels)
                 val ocrElapsed = Timings.now() - started
                 val blocks = allBlocks.filterNot { settings.skipArtwork.value && renderer.isOnArtwork(pixels, it) }
                 timing?.update {
@@ -172,7 +186,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                     ocrMs += ocrElapsed
                 }
                 Log.i(TAG, "${blocks.size} blocks: OCR ${SystemClock.elapsedRealtime() - started} ms")
-                Reading(pixels.width, pixels.height, blocks).also { if (isCurrent(key)) readings.put(id, it) }
+                Reading(pixels.width, pixels.height, blocks)
+                    .also { if (isCurrent(key, language)) readings.put(id, it) }
             }
         }
     }
@@ -181,12 +196,12 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
      * 載入翻譯模型要好幾秒：第一頁還在讀字時就先開始。
      * 只對翻過的漫畫這樣做，本來就是中文的不需要翻譯模型，不要白白佔用記憶體。
      */
-    suspend fun warmUp(manga: Long?, timing: Timings.Record? = null) {
+    suspend fun warmUp(manga: Long?, language: SourceLanguage, timing: Timings.Record? = null) {
         if (manga == null || !glossaries.get(manga).value.translated) return
         translating.withLock {
             withContext(Dispatchers.Default) {
                 try {
-                    llm(settings.model.value, timing)
+                    llm(settings.model(language).value, language, timing)
                 } catch (e: IOException) {
                     Log.w(TAG, "Cannot load the model yet", e)
                 } catch (e: IllegalStateException) {
@@ -198,60 +213,65 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     }
 
     /**
-     * 翻譯一頁並存進快取。同一時間只翻一頁。[decode] 和 [read] 的相同。
+     * 翻譯一頁並存進快取。同一時間只翻一頁。[language]、[decode] 和 [read] 的相同。
      * [manga]：用哪一部的人名對照表。[previous]：前一頁的結果，讓人名和語氣接得上。
      * 背景還沒補，之後再呼叫 [repair]。
      */
     suspend fun translate(
         key: String,
+        language: SourceLanguage,
         manga: Long? = null,
         previous: PageTranslation? = null,
         timing: Timings.Record? = null,
         decode: () -> Bitmap?,
     ): PageTranslation? {
-        cached(key, manga)?.let { return it }
-        val reading = reading(key, timing, decode) ?: return null
+        cached(key, manga, language)?.let { return it }
+        val reading = reading(key, language, timing, decode) ?: return null
         return translating.withLlmTiming(timing) {
-            cached(key, manga)?.let { return@withLlmTiming it }
+            cached(key, manga, language)?.let { return@withLlmTiming it }
             withContext(Dispatchers.Default) {
                 // 用語字典第一次載入要零點幾秒，趁模型在翻譯時準備好
                 launch { converter.warmUp() }
-                translate(key, reading, manga, previous, timing)
+                translate(key, language, reading, manga, previous, timing)
             }
         }
     }
 
     private suspend fun translate(
         key: String,
+        language: SourceLanguage,
         reading: Reading,
         manga: Long?,
         previous: PageTranslation?,
         timing: Timings.Record?,
     ): PageTranslation {
-        val spec = settings.model.value
+        val spec = settings.model(language).value
         val started = SystemClock.elapsedRealtime()
-        val hasKana = reading.blocks.any { block -> block.text.any(::isKana) }
-        val wanted = if (spec.format.japaneseOnly && !hasKana) {
+        // 每一塊字的幾行接成一句，怎麼接要看語言
+        val text = reading.blocks.associateWith { it.text(language) }
+        val wanted = if (skips(language, spec.format.japaneseOnly, text.values)) {
             emptyList()
         } else {
-            reading.blocks.filter { isWorthTranslating(it.text) }
+            reading.blocks.filter { isWorthTranslating(text.getValue(it), language) }
         }
-        val terms = terms(manga, wanted.map { it.text })
+        val sources = wanted.map(text::getValue)
+        val terms = terms(manga, sources, language)
         timing?.update {
             width = reading.width
             height = reading.height
             blocks = reading.blocks.size
             lines = wanted.size
-            sourceChars = wanted.sumOf { it.text.length }
+            sourceChars = sources.sumOf { it.length }
             model = spec.id
         }
-        val targets = translate(spec, wanted.map { it.text }, previous, terms, timing)
+        val targets = translate(spec, language, sources, previous, terms, timing)
         Log.i(TAG, "${wanted.size} blocks: LLM ${SystemClock.elapsedRealtime() - started} ms")
         // 模型照抄的（英文招牌、記號）不用重畫，保留原圖比較好看
-        val changed = wanted.zip(targets).filter { (block, target) -> normalized(target) != normalized(block.text) }
+        val changed = wanted.zip(targets)
+            .filter { (block, target) -> normalized(target) != normalized(text.getValue(block)) }
         val translated = changed.map { (block, target) ->
             TranslatedBlock(
-                source = block.text,
+                source = text.getValue(block),
                 target = toTaiwan(target, terms),
                 raw = target,
                 box = block.box,
@@ -260,11 +280,11 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 bubble = block.bubble,
             )
         }
-        if (manga != null && translated.isNotEmpty()) glossaries.observe(manga, wanted.map { it.text })
+        if (manga != null && translated.isNotEmpty()) glossaries.observe(manga, sources, language)
         // 只記留下來的句子用到的對照，之後 [cached] 才比得出對照表有沒有改過
-        val used = terms.filter { term -> translated.any { term.source in it.source } }
+        val used = terms.filter { term -> translated.any { language.has(it.source, term.source) } }
         return PageTranslation(reading.width, reading.height, translated, used).also {
-            if (isCurrent(key)) save(key, it)
+            if (isCurrent(key, language)) save(key, it)
             timing?.update { pipelineEnd = Timings.now() }
         }
     }
@@ -279,6 +299,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     private suspend fun translate(
         spec: LlmSpec,
+        language: SourceLanguage,
         lines: List<String>,
         previous: PageTranslation?,
         terms: List<Term>,
@@ -287,31 +308,32 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         if (lines.isEmpty()) return emptyList()
         val history = previous?.blocks.orEmpty().map { TranslatedLine(it.source, it.raw) }
         return try {
-            generate(spec, lines, history, terms, timing)
+            generate(spec, language, lines, history, terms, timing)
         } catch (e: NpuException) {
             // NPU 中途出錯：這個模型接下來都改用 CPU，這一頁重翻
             Log.w(TAG, "NPU failed, using CPU", e)
             npu.report("${spec.name}: ${e.message}")
             npuRejected += spec.id
             unloadLlm()
-            generate(spec, lines, history, terms, timing)
+            generate(spec, language, lines, history, terms, timing)
         }
     }
 
     private suspend fun generate(
         spec: LlmSpec,
+        language: SourceLanguage,
         lines: List<String>,
         history: List<TranslatedLine>,
         terms: List<Term>,
         timing: Timings.Record?,
     ): List<String> {
-        val model = llm(spec, timing)
+        val model = llm(spec, language, timing)
         val onNpu = llm?.onNpu == true
         suspend fun run(): List<String> {
             val started = Timings.now()
             timing?.update { backend = if (onNpu) "npu" else "cpu" }
             try {
-                return model.translate(lines, history, terms, timing)
+                return model.translate(lines, history, terms, language, timing)
             } finally {
                 timing?.update {
                     llmMs += Timings.now() - started
@@ -406,7 +428,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         translating.withLock { unloadLlm() }
         cpu.withLock {
             // 文字辨識在 NPU 上時留著：佔的記憶體不多，而關閉 NPU 上的模型曾經讓 NPU 那一端中斷
-            if (reader?.onNpu != true) unloadReader()
+            readers.entries.filterNot { it.value.onNpu }.forEach { unloadReader(it.key) }
             bubbles?.close()
             bubbles = null
             inpainter?.close()
@@ -434,27 +456,36 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         llm = null
     }
 
-    private fun unloadReader() {
-        reader?.close()
-        reader = null
+    private fun unloadReader(language: SourceLanguage) {
+        readers.remove(language)?.close()
     }
 
-    private fun wantsNpu(spec: LlmSpec) =
-        settings.useNpu.value && npu.isUsable && spec.id !in npuRejected && NpuPlan.supportsFormat(spec.file.name)
+    /** NPU 現在是給日文的文字辨識用的（見 [NpuPlan.ocrOwnsNpu]）。 */
+    private val ocrOwnsNpu get() = NpuPlan.ocrOwnsNpu(
+        japaneseReady = isReady(SourceLanguage.JAPANESE),
+        enabled = settings.useNpu.value && npu.isUsable,
+        paddle = settings.ocr(SourceLanguage.JAPANESE).value.paddle != null,
+        japaneseModel = settings.model(SourceLanguage.JAPANESE).value.file.name,
+    )
 
-    private fun usesNpu(spec: LlmSpec) = wantsNpu(spec) && npu.claim(Npu.User.TRANSLATION)
+    private fun wantsNpu(spec: LlmSpec, language: SourceLanguage) =
+        settings.useNpu.value && npu.isUsable && spec.id !in npuRejected && NpuPlan.supportsFormat(spec.file.name) &&
+            // NPU 給了日文的文字辨識時，其他語言的翻譯不去搶，用 CPU
+            (language == SourceLanguage.JAPANESE || !ocrOwnsNpu)
 
-    private fun pageReader(timing: Timings.Record?): PageReader {
-        val spec = settings.ocr.value
-        // 翻譯花的時間比文字辨識多得多，而兩個不能一起放上 NPU（見 Npu.claim）：翻譯模型能用就讓給它
-        val onNpu = settings.useNpu.value && npu.isUsable &&
-            spec.paddle != null && !NpuPlan.supportsFormat(settings.model.value.file.name) &&
-            npu.claim(Npu.User.OCR)
-        val loaded = reader?.takeIf { it.id == spec.id && it.onNpu == onNpu } ?: run {
-            unloadReader()
-            LoadedReader(spec, onNpu).also { reader = it }
+    private fun usesNpu(spec: LlmSpec, language: SourceLanguage) =
+        wantsNpu(spec, language) && npu.claim(Npu.User.TRANSLATION)
+
+    private fun pageReader(language: SourceLanguage, timing: Timings.Record?): PageReader {
+        val spec = settings.ocr(language).value
+        // 翻譯花的時間比文字辨識多得多，而兩個不能一起放上 NPU（見 Npu.claim）：翻譯模型能用就讓給它。
+        // 韓文、英文的文字辨識都用 CPU
+        val onNpu = language == SourceLanguage.JAPANESE && ocrOwnsNpu && npu.claim(Npu.User.OCR)
+        val loaded = readers[language]?.takeIf { it.id == spec.id && it.onNpu == onNpu } ?: run {
+            unloadReader(language)
+            LoadedReader(spec, onNpu).also { readers[language] = it }
         }
-        return PageReader(loaded.reader, rereadsVertical) {
+        return PageReader(loaded.reader, rereadsVertical(language)) {
             val started = Timings.now()
             findBubbles(it).also { timing?.update { bubbleMs += Timings.now() - started } }
         }
@@ -472,9 +503,9 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         }
     }
 
-    private fun llm(spec: LlmSpec, timing: Timings.Record?): LocalLlm {
-        val onNpu = usesNpu(spec)
-        if (!onNpu && wantsNpu(spec)) npu.report(context.getString(R.string.mihonai_npu_taken))
+    private fun llm(spec: LlmSpec, language: SourceLanguage, timing: Timings.Record?): LocalLlm {
+        val onNpu = usesNpu(spec, language)
+        if (!onNpu && wantsNpu(spec, language)) npu.report(context.getString(R.string.mihonai_npu_taken))
         llm?.let { if (it.id == spec.id && it.onNpu == onNpu) return it.llm }
         val started = Timings.now()
         try {
@@ -570,14 +601,39 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             return Pixels(width, height, pixels)
         }
 
-        internal fun isKana(c: Char) = c in '\u3041'..'\u3096' || c in '\u30A1'..'\u30FA'
+        /** 見 [TranslationEngine.setup]。 */
+        internal fun setup(
+            model: String,
+            ocr: OcrSpec,
+            reread: Boolean,
+            plain: Boolean,
+            language: SourceLanguage,
+        ): String {
+            // 預設的選擇不寫出來：之前翻好的快取才能繼續用
+            val reader = if (ocr == ModelCatalog.mangaOcr) "" else "-${ocr.id}"
+            val part = if (plain) "-plain" else ""
+            val again = if (reread) "-reread" else ""
+            // 日文也不寫。同一組模型翻別的語言時，接行的方式和提示都不一樣，要分開存
+            val source = if (language == SourceLanguage.JAPANESE) "" else "-${language.code}"
+            return "$model$reader$again$part$source-v$CACHE_VERSION"
+        }
 
         private fun normalized(text: String) = text.filter { it.isLetterOrDigit() }.lowercase()
 
-        /** 頁碼、單獨的標點、只有一個假名的狀聲詞碎片不翻。 */
-        internal fun isWorthTranslating(text: String): Boolean {
+        /**
+         * 整頁（[texts]）都沒有原文的字，例如本來就是中文：不用翻。
+         * 日文配上也會翻其他語言的模型時照舊整頁都翻：一直都是這樣，
+         * 來源沒有標示語言、被當成日文的韓文和英文漫畫也才翻得到。
+         */
+        internal fun skips(language: SourceLanguage, japaneseOnly: Boolean, texts: Collection<String>): Boolean =
+            (language != SourceLanguage.JAPANESE || japaneseOnly) && texts.none(language::isIn)
+
+        /** 頁碼、單獨的標點、只有一個假名的狀聲詞碎片不翻。韓文一個音節就可以是一句話（네、왜？）。 */
+        internal fun isWorthTranslating(text: String, language: SourceLanguage = SourceLanguage.JAPANESE): Boolean {
             val letters = text.filter { it.isLetter() }
-            return letters.length >= 2 || letters.any { Character.isIdeographic(it.code) }
+            return letters.length >= 2 || letters.any {
+                Character.isIdeographic(it.code) || (language == SourceLanguage.KOREAN && it in '\uAC00'..'\uD7A3')
+            }
         }
     }
 }

@@ -48,6 +48,7 @@ import mihon.app.di.appGraph
 import mihon.core.metro.metroGraph
 import mihonai.translation.PageTranslation
 import mihonai.translation.R
+import mihonai.translation.SourceLanguage
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.interactor.GetChapter
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
@@ -146,9 +147,10 @@ class ChapterTranslation private constructor(private val context: Context) {
         try {
             while (true) {
                 val chapterId = _queue.value.firstOrNull() ?: break
-                val setup = engine.setup
+                // 每個語言各有各的模型組合；還不知道是哪個語言就出錯的話，記在日文的
+                var setup = engine.setup(SourceLanguage.JAPANESE)
                 val complete = try {
-                    translateChapter(chapterId)
+                    translateChapter(chapterId) { setup = engine.setup(it) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -167,8 +169,8 @@ class ChapterTranslation private constructor(private val context: Context) {
         }
     }
 
-    /** 回傳是不是每一頁都成功；章節已經不在了回傳 null。 */
-    private suspend fun translateChapter(chapterId: Long): Boolean? {
+    /** 回傳是不是每一頁都成功；章節已經不在了回傳 null。一知道原文的語言就告訴 [onLanguage]。 */
+    private suspend fun translateChapter(chapterId: Long, onLanguage: (SourceLanguage) -> Unit): Boolean? {
         val graph = context.metroGraph<ChapterTranslationGraph>()
         val chapter = graph.getChapter.await(chapterId) ?: return null
         val manga = graph.getManga.await(chapter.mangaId) ?: return null
@@ -177,18 +179,28 @@ class ChapterTranslation private constructor(private val context: Context) {
         if (!downloads.isChapterDownloadedOnDisk(chapter.name, chapter.scanlator, chapter.url, manga.title, source)) {
             return null
         }
+        // 順便讓 ReaderTranslation 記住這部漫畫的語言
+        val language = ReaderTranslation.language(manga).also(onLanguage)
+        // 這個語言的模型不在了（例如排進佇列之後才刪掉）：記成沒翻成功，下載之後可以再翻
+        if (!engine.isReady(language)) return false
 
         val loader = DownloadPageLoader(ReaderChapter(chapter), manga, source, downloads, graph.downloadProvider)
         try {
             val pages = loader.getPages()
-            return translate(chapterId, manga.id, "${manga.title} - ${chapter.name}", pages)
+            return translate(chapterId, manga.id, language, "${manga.title} - ${chapter.name}", pages)
         } finally {
             loader.recycle()
         }
     }
 
     /** 一頁在翻譯時，同時讀下一頁的字、補前面幾頁的背景（見 [ReaderTranslation.readInBackground]）。 */
-    private suspend fun translate(chapterId: Long, manga: Long, title: String, pages: List<ReaderPage>): Boolean? =
+    private suspend fun translate(
+        chapterId: Long,
+        manga: Long,
+        language: SourceLanguage,
+        title: String,
+        pages: List<ReaderPage>,
+    ): Boolean? =
         coroutineScope {
             var previous: PageTranslation? = null
             var complete = true
@@ -211,7 +223,8 @@ class ChapterTranslation private constructor(private val context: Context) {
                 }
                 val progress = Progress(chapterId, title, index + 1, pages.size, cooling = false)
                 _progress.value = progress
-                // 正在看漫畫的話，先把那邊眼前的頁翻完
+                // 正在看漫畫的話，先把那邊眼前的頁翻完；那邊用的是別的翻譯模型就等到看完
+                ReaderTranslation.awaitSameModel(language)
                 ReaderTranslation.awaitIdle()
                 coolDown { _progress.value = progress.copy(cooling = true) }
                 _progress.value = progress
@@ -231,7 +244,9 @@ class ChapterTranslation private constructor(private val context: Context) {
                     val translation = ReaderTranslation.translateInBackground(page, manga, previous)
                     previous = translation
                     if (translation != null) {
-                        repairs += launch { attempt(page) { ReaderTranslation.repairInBackground(page, translation) } }
+                        repairs += launch {
+                            attempt(page) { ReaderTranslation.repairInBackground(page, manga, translation) }
+                        }
                     }
                 }
                 reading.join()
@@ -258,7 +273,9 @@ class ChapterTranslation private constructor(private val context: Context) {
         context.appGraph.downloadManager.statusFlow()
             .filter { it.status == Download.State.DOWNLOADED }
             .onEach {
-                if (engine.settings.translateDownloads.value && engine.isReady()) enqueue(listOf(it.chapter.id))
+                // 這個來源的語言用的模型還沒下載就不排：排了也只會整話失敗
+                val ready = engine.isReady(engine.settings.language(it.source.lang))
+                if (engine.settings.translateDownloads.value && ready) enqueue(listOf(it.chapter.id))
             }
             .launchIn(scope)
     }
@@ -296,7 +313,8 @@ class ChapterTranslationWorker(context: Context, parameters: WorkerParameters) :
                 setShowBadge(false)
             },
         )
-        if (!ReaderTranslation.engine.isReady()) return Result.failure()
+        // 佇列裡可能有不同語言的漫畫：有任何一個語言能翻就開始，不能翻的章節會記成沒翻成功
+        if (SourceLanguage.entries.none(ReaderTranslation.engine::isReady)) return Result.failure()
         setForegroundSafely()
         withContext(Dispatchers.Default) {
             val updates = translation.progress

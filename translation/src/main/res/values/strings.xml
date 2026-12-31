@@ -70,7 +70,7 @@
     <string name="mihonai_downloads_progress">Page %1$d of %2$d, %3$d chapters left</string>
     <string name="mihonai_downloads_waiting">%1$d chapters waiting</string>
     <string name="mihonai_downloads_cooling">Paused: the phone is hot</string>
-    <string name="mihonai_not_ready">Install the text recognition and translation models first</string>
+    <string name="mihonai_not_ready">Download the text recognition and translation models for %1$s in the AI translation settings first</string>
     <string name="mihonai_channel">Translating downloaded chapters</string>
     <string name="mihonai_npu_problem">Partly on the processor: %1$s</string>
     <string name="mihonai_model_ocr_mlkit">Included in the app, nothing to download. Accurate for horizontal text; misreads more characters in vertical text and misses nearly all sound effects, so PP-OCRv6 Manga is better for manga.</string>
@@ -115,4 +115,14 @@
     <string name="mihonai_timings_summary">%1$d pages · %2$d%% without waiting · of the rest, half within %3$s s and 90%% within %4$s s · tap to copy the full report</string>
     <string name="mihonai_timings_copied">Speed report copied</string>
     <string name="mihonai_timings_clear">Clear speed records</string>
+    <string name="mihonai_header_language">Language</string>
+    <string name="mihonai_language">Language of the original</string>
+    <string name="mihonai_language_summary">Auto follows the language of the manga\'s source (extension). Multi-language sources and local files are treated as Japanese; pick the language yourself if they are not.</string>
+    <string name="mihonai_language_auto">Auto</string>
+    <string name="mihonai_language_ja">Japanese</string>
+    <string name="mihonai_language_ko">Korean</string>
+    <string name="mihonai_language_en">English</string>
+    <string name="mihonai_language_models">Each language has its own models. Showing the ones for</string>
+    <string name="mihonai_missing">No %1$s models yet</string>
+    <string name="mihonai_model_ocr_korean">For Korean; also reads Latin letters and digits. Not tested on a device yet.</string>
 </resources>

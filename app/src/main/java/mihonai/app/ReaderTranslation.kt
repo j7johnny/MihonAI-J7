@@ -27,21 +27,27 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
+import mihon.app.di.appGraph
+import mihon.core.metro.metroGraph
 import mihonai.translation.PageTranslation
+import mihonai.translation.SourceLanguage
 import mihonai.translation.Timings
 import mihonai.translation.TranslationEngine
 import okio.Buffer
 import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.decoder.ImageDecoder
+import tachiyomi.domain.manga.model.Manga
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 閱讀器和翻譯引擎之間的接點。
@@ -59,7 +65,17 @@ object ReaderTranslation {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val engine by lazy { TranslationEngine(Injekt.get<Application>(), scope) }
+    private val context get() = Injekt.get<Application>()
+
+    val engine by lazy { TranslationEngine(context, scope) }
+
+    /** 漫畫 → 它的來源（擴充套件）標示的語言代碼。不會變，查過就記著。 */
+    private val sourceLanguages = ConcurrentHashMap<Long, String>()
+
+    private val _reading = MutableStateFlow<SourceLanguage?>(null)
+
+    /** 閱讀器正在翻的語言；沒有在翻是 null。 */
+    val reading: StateFlow<SourceLanguage?> = _reading.asStateFlow()
 
     private val _status = MutableStateFlow<Status>(Status.Idle)
     val status: StateFlow<Status> = _status.asStateFlow()
@@ -204,10 +220,11 @@ object ReaderTranslation {
             if (!engine.settings.enabled.value || page.base in _peeking.value) return original()
             val bytes = original().use { it.readBytes() }
             val translated = try {
-                val key = engine.key(bytes)
-                engine.cached(key, page.mangaId)?.let { translation ->
+                val language = language(page.mangaId)
+                val key = engine.key(bytes, language)
+                engine.cached(key, page.mangaId, language)?.let { translation ->
                     val entry = measuring(page, key)
-                    entry.timing.describe(translation)
+                    entry.timing.describe(translation, language)
                     draw(key, bytes, translation, entry.timing)?.also { image ->
                         entry.timing.update { outputBytes = image.size }
                         synchronized(measurements) {
@@ -234,6 +251,23 @@ object ReaderTranslation {
         } catch (_: UninitializedPropertyAccessException) {
             null
         }
+
+    private suspend fun sourceLanguage(manga: Manga): String =
+        sourceLanguages.getOrPut(manga.id) { context.appGraph.sourceManager.getOrStub(manga.source).lang }
+
+    /** [manga] 的原文語言：設定裡指定的；沒指定就照來源標示的。翻譯模組不認得 Mihon 的來源，所以在這裡查。 */
+    suspend fun language(manga: Manga): SourceLanguage = engine.settings.language(sourceLanguage(manga))
+
+    /** 只知道漫畫編號時用。沒查過的要讀資料庫，不要在主執行緒呼叫。 */
+    private fun language(mangaId: Long?): SourceLanguage {
+        engine.settings.sourceLanguage.value?.let { return it }
+        val code = mangaId?.let { id ->
+            sourceLanguages[id] ?: runBlocking {
+                context.metroGraph<ChapterTranslationGraph>().getManga.await(id)?.let { sourceLanguage(it) }
+            }
+        }
+        return engine.settings.language(code)
+    }
 
     private fun setShown(page: ReaderPage, translated: Boolean) {
         if (shown.put(page, translated) != translated) _shownChanges.update { it + 1 }
@@ -264,8 +298,9 @@ object ReaderTranslation {
         targets.forEach { scope.launch { reload(it) } }
     }
 
-    /** 畫面上是 [pages] 的第 [index] 頁：先翻它，再往後翻幾頁。 */
-    fun focus(pages: List<ReaderPage>, index: Int) {
+    /** 畫面上是 [pages] 的第 [index] 頁：先翻它，再往後翻幾頁。[language]：這部漫畫的原文語言。 */
+    fun focus(pages: List<ReaderPage>, index: Int, language: SourceLanguage) {
+        _reading.value = language
         isReaderOpen = true
         unloadJob?.cancel()
         failed.clear()
@@ -275,6 +310,7 @@ object ReaderTranslation {
 
     fun pause() {
         changeWindow(emptyList())
+        _reading.value = null
     }
 
     /** 離開閱讀器：一分鐘內沒有回來就放掉模型佔用的記憶體。 */
@@ -299,6 +335,15 @@ object ReaderTranslation {
         while (window.value.any { it !in finished && it !in failed && it.status == Page.State.Ready }) {
             delay(IDLE_CHECK_MS)
         }
+    }
+
+    /**
+     * 等到閱讀器沒有在用別的翻譯模型。閱讀器在翻另一個語言、兩邊的模型又不同時，
+     * 輪流翻的話每翻一頁都要重新載入模型：讓閱讀器先，看完再接著翻。
+     */
+    suspend fun awaitSameModel(language: SourceLanguage) {
+        val model = engine.settings.model(language).value
+        reading.first { it == null || engine.settings.model(it).value == model }
     }
 
     /**
@@ -338,7 +383,11 @@ object ReaderTranslation {
         launch { each({ it !in finished && it !in failed }, ::process) }
         launch { each({ it in unrepaired }, ::repair) }
         launch {
-            each({ engine.canReadAhead && it !in prepared && it !in finished && it !in failed }) { page ->
+            val wanted = { page: ReaderPage ->
+                page !in prepared && page !in finished && page !in failed &&
+                    engine.canReadAhead(language(page.mangaId))
+            }
+            each(wanted) { page ->
                 prepared += page
                 try {
                     read(page)
@@ -389,13 +438,13 @@ object ReaderTranslation {
             val image = image(page)
             val entry = image?.let { measuring(page, it.key) }
             val translation = image?.let {
-                engine.cached(it.key, page.mangaId) ?: translate(it, page.mangaId, previous(page), entry!!.timing) {
+                cached(it, page.mangaId) ?: translate(it, page.mangaId, previous(page), entry!!.timing) {
                     _status.value = Status.Translating(page.number)
                 }
             }
             finished += page
             _status.value = Status.Idle
-            if (translation != null) entry?.timing?.describe(translation)
+            if (translation != null) entry?.timing?.describe(translation, image.language)
             if (image == null || translation == null || translation.blocks.isEmpty()) {
                 synchronized(measurements) {
                     val empty = entry ?: measurement(page)
@@ -432,7 +481,7 @@ object ReaderTranslation {
     private suspend fun repair(page: ReaderPage) {
         attempt(page) {
             val image = image(page) ?: return@attempt
-            val translation = engine.cached(image.key, page.mangaId) ?: return@attempt
+            val translation = cached(image, page.mangaId) ?: return@attempt
             val entry = synchronized(measurements) { measurements[page.base] }
             if (engine.repair(image.key, translation, entry?.timing) { decode(image.bytes) }) {
                 // 畫好的是簡單補過的，換成補好的
@@ -453,11 +502,14 @@ object ReaderTranslation {
 
     private suspend fun read(page: ReaderPage) = attempt(page) {
         val image = image(page) ?: return@attempt
-        if (engine.cached(image.key, page.mangaId) == null) {
-            val timing = measuring(page, image.key).timing
-            timing.beginPipeline(image.key)
-            engine.read(image.key, timing) { decodeStill(image.bytes) }
-        }
+        if (cached(image, page.mangaId) == null) read(image, measuring(page, image.key).timing)
+    }
+
+    private fun cached(image: Image, manga: Long?) = engine.cached(image.key, manga, image.language)
+
+    private suspend fun read(image: Image, timing: Timings.Record): Boolean {
+        timing.beginPipeline(image.key)
+        return engine.read(image.key, image.language, timing) { decodeStill(image.bytes) }
     }
 
     /** 失敗了也不影響閱讀的工作：只留紀錄。 */
@@ -472,7 +524,7 @@ object ReaderTranslation {
     /** 前一頁的結果（翻好了才有），讓人名和語氣接得上。 */
     private suspend fun previous(page: ReaderPage): PageTranslation? {
         val before = page.chapter.pages?.getOrNull(page.index - 1)?.takeIf { it in finished } ?: return null
-        return image(before)?.let { engine.cached(it.key, before.mangaId) }
+        return image(before)?.let { cached(it, before.mangaId) }
     }
 
     /** 讓檢視器換上譯文。[replace]：現在顯示的是不是譯文 → 要不要換。 */
@@ -493,13 +545,15 @@ object ReaderTranslation {
         }
     }
 
-    /** 原圖和它在快取裡的鑰匙。 */
-    private class Image(val key: String, val bytes: ByteArray)
+    /** 原圖、它的原文語言和在快取裡的鑰匙。 */
+    private class Image(val key: String, val bytes: ByteArray, val language: SourceLanguage)
 
-    private suspend fun image(page: ReaderPage): Image? = withContext(Dispatchers.IO) {
+    /** [manga]：不在閱讀器裡的頁不知道自己是哪一部漫畫的，要由呼叫端給。 */
+    private suspend fun image(page: ReaderPage, manga: Long? = page.mangaId): Image? = withContext(Dispatchers.IO) {
         val stream = page.stream ?: return@withContext null
         val bytes = ((stream as? TranslatedStream)?.original ?: stream)().use { it.readBytes() }
-        Image(engine.key(bytes), bytes)
+        val language = language(manga)
+        Image(engine.key(bytes, language), bytes, language)
     }
 
     private suspend fun translate(
@@ -509,12 +563,12 @@ object ReaderTranslation {
         timing: Timings.Record,
         onStart: () -> Unit,
     ): PageTranslation? {
-        engine.cached(image.key, manga)?.let { return it }
+        cached(image, manga)?.let { return it }
         timing.beginPipeline(image.key)
         onStart()
         return coroutineScope {
-            launch { engine.warmUp(manga, timing) }
-            engine.translate(image.key, manga, previous, timing) { decodeStill(image.bytes) }
+            launch { engine.warmUp(manga, image.language, timing) }
+            engine.translate(image.key, image.language, manga, previous, timing) { decodeStill(image.bytes) }
         }
     }
 
@@ -523,30 +577,26 @@ object ReaderTranslation {
      * 背景另外用 [repairInBackground] 補，不用等它補完才翻下一頁。
      */
     suspend fun translateInBackground(page: ReaderPage, manga: Long, previous: PageTranslation?): PageTranslation? =
-        image(page)?.let { image ->
+        image(page, manga)?.let { image ->
             val timing = backgroundTiming(page)
             translate(image, manga, previous, timing) {}?.also {
                 timing.update { key = image.key.take(12) }
-                timing.describe(it)
+                timing.describe(it, image.language)
                 timing.publish(logNow = !engine.needsRepair(image.key, it))
             }
         }
 
     suspend fun readInBackground(page: ReaderPage, manga: Long) {
-        if (!engine.canReadAhead) return
-        val image = image(page) ?: return
-        if (engine.cached(image.key, manga) == null) {
-            val timing = backgroundTiming(page)
-            timing.beginPipeline(image.key)
-            engine.read(image.key, timing) { decodeStill(image.bytes) }
-        }
+        if (!engine.canReadAhead(language(manga))) return
+        val image = image(page, manga) ?: return
+        if (cached(image, manga) == null) read(image, backgroundTiming(page))
     }
 
-    suspend fun repairInBackground(page: ReaderPage, translation: PageTranslation) {
+    suspend fun repairInBackground(page: ReaderPage, manga: Long, translation: PageTranslation) {
         val timing = synchronized(backgroundTimings) { backgroundTimings[page] }
         try {
             if (!engine.settings.repairBackground.value) return
-            val image = image(page) ?: return
+            val image = image(page, manga) ?: return
             engine.repair(image.key, translation, timing) { decode(image.bytes) }
         } finally {
             timing?.publish()
@@ -566,11 +616,11 @@ object ReaderTranslation {
         if (pipelineStart == null) pipelineStart = Timings.now()
     }
 
-    private fun Timings.Record.describe(translation: PageTranslation) = update {
+    private fun Timings.Record.describe(translation: PageTranslation, language: SourceLanguage) = update {
         width = translation.width
         height = translation.height
         if (pipelineStart == null) blocks = translation.blocks.size
-        if (model == "-") model = engine.settings.model.value.id
+        if (model == "-") model = engine.settings.model(language).value.id
     }
 
     private fun draw(

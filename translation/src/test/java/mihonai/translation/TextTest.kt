@@ -36,6 +36,12 @@ class TextTest {
         TranslationEngine.isWorthTranslating("ッ") shouldBe false
         TranslationEngine.isWorthTranslating("嘘") shouldBe true
         TranslationEngine.isWorthTranslating("はい") shouldBe true
+        // 韓文一個音節就可以是一句話；日文頁面上的照舊不翻
+        TranslationEngine.isWorthTranslating("왜?", SourceLanguage.KOREAN) shouldBe true
+        TranslationEngine.isWorthTranslating("ㅋ", SourceLanguage.KOREAN) shouldBe false
+        TranslationEngine.isWorthTranslating("왜?") shouldBe false
+        TranslationEngine.isWorthTranslating("A", SourceLanguage.ENGLISH) shouldBe false
+        TranslationEngine.isWorthTranslating("NO!", SourceLanguage.ENGLISH) shouldBe true
     }
 
     @Test

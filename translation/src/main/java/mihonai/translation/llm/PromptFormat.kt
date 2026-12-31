@@ -1,5 +1,7 @@
 package mihonai.translation.llm
 
+import mihonai.translation.SourceLanguage
+
 /**
  * 每個模型訓練時用的提示格式，以及官方建議的取樣參數（照 jp-translator 實測過的設定）。
  * 一頁的對話框一起翻（一行一個），模型看得到前後文，人稱和語氣才會一致，也比一句一句翻快。
@@ -11,7 +13,7 @@ enum class PromptFormat(
     val topK: Int,
     val topP: Float,
     val repeatPenalty: Float,
-    /** 只會翻日文的模型遇到沒有假名的頁面（例如本來就是中文）會直接跳過。 */
+    /** 只會翻日文的模型遇到沒有假名的頁面（例如本來就是中文）會直接跳過，也不能選來翻其他語言。 */
     val japaneseOnly: Boolean = false,
     /** 一次最多翻幾行。 */
     val linesTogether: Int = 12,
@@ -27,6 +29,7 @@ enum class PromptFormat(
             history: List<TranslatedLine>,
             terms: List<Term>,
             single: Boolean,
+            source: SourceLanguage,
         ) = buildString {
             append("<|im_start|>system\n")
             append("你是一个视觉小说翻译模型，可以通顺地使用给定的术语表以指定的风格将日文翻译成简体中文，")
@@ -50,6 +53,7 @@ enum class PromptFormat(
             history: List<TranslatedLine>,
             terms: List<Term>,
             single: Boolean,
+            source: SourceLanguage,
         ) = buildString {
             val ask = "将下面的日文文本翻译成中文："
             if (history.isNotEmpty()) {
@@ -71,86 +75,132 @@ enum class PromptFormat(
 
     /** 騰訊 Hy-MT3 1.8B。 */
     HY_MT3(temperature = 0.7f, topK = 20, topP = 0.6f, repeatPenalty = 1.05f, numbered = true) {
-        override fun compose(text: String, history: List<TranslatedLine>, terms: List<Term>, single: Boolean) =
+        override fun compose(
+            text: String,
+            history: List<TranslatedLine>,
+            terms: List<Term>,
+            single: Boolean,
+            source: SourceLanguage,
+        ) =
             "<｜hy_begin▁of▁sentence｜><｜hy_User｜>${hunyuan(text, history, terms, single)}<｜hy_Assistant｜>"
     },
 
     /** 騰訊 Hy-MT3 7B：指令相同，但對話標記換了一套。 */
     HY_MT3_7B(temperature = 0.7f, topK = 20, topP = 0.6f, repeatPenalty = 1.05f, numbered = true) {
-        override fun compose(text: String, history: List<TranslatedLine>, terms: List<Term>, single: Boolean) =
+        override fun compose(
+            text: String,
+            history: List<TranslatedLine>,
+            terms: List<Term>,
+            single: Boolean,
+            source: SourceLanguage,
+        ) =
             "${hunyuan(text, history, terms, single)}<|extra_0|>"
     },
 
-    /** Preferred Networks PLaMo 3 Translate（PFML3 格式）。 */
+    /** Preferred Networks PLaMo 3 Translate（PFML3 格式）。語言代碼照模型說明的表：ja、ko、en、zh-hant。 */
     PLAMO(temperature = 0f, topK = 1, topP = 1f, repeatPenalty = 1f, hasGlossary = false) {
         override fun compose(
             text: String,
             history: List<TranslatedLine>,
             terms: List<Term>,
             single: Boolean,
+            source: SourceLanguage,
         ) = buildString {
             append("<|plamo:tag|>dataset<|plamo:msg|>translation")
             if (history.isNotEmpty()) {
                 append("<|plamo:tag|>context<|plamo:msg|>").append(history.joinToString("\n") { it.source })
             }
-            append("<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>ja<|plamo:msg|>").append(text)
+            append("<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>${source.code}<|plamo:msg|>").append(text)
             append("<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>zh-hant<|plamo:msg|>")
         }
     },
 
     /** Bilibili Index-Translate：ChatML、不思考。沒有放前文的格式。 */
     INDEX_TRANSLATE(temperature = 0f, topK = 1, topP = 1f, repeatPenalty = 1f, hasGlossary = false) {
-        override fun compose(text: String, history: List<TranslatedLine>, terms: List<Term>, single: Boolean) =
+        override fun compose(
+            text: String,
+            history: List<TranslatedLine>,
+            terms: List<Term>,
+            single: Boolean,
+            source: SourceLanguage,
+        ) =
             "<|im_start|>user\n请将以下文本翻译为中文，直接输出翻译结果，不要进行任何解释。\n\n$text<|im_end|>\n" +
                 "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     },
 
-    /** Google TranslateGemma。沒有放前文的格式。 */
+    /** Google TranslateGemma。沒有放前文的格式。原文的語言寫成「英文名稱 (代碼)」。 */
     TRANSLATE_GEMMA(temperature = 0.3f, topK = 64, topP = 0.95f, repeatPenalty = 1f, hasGlossary = false) {
-        override fun compose(text: String, history: List<TranslatedLine>, terms: List<Term>, single: Boolean) =
+        override fun compose(
+            text: String,
+            history: List<TranslatedLine>,
+            terms: List<Term>,
+            single: Boolean,
+            source: SourceLanguage,
+        ) =
             "<start_of_turn>user\n" +
-                "You are a professional Japanese (ja) to Chinese (zh-TW) translator. " +
-                "Your goal is to accurately convey the meaning and nuances of the original Japanese text " +
+                "You are a professional ${source.english} (${source.code}) to Chinese (zh-TW) translator. " +
+                "Your goal is to accurately convey the meaning and nuances of the original ${source.english} text " +
                 "while adhering to Chinese grammar, vocabulary, and cultural sensitivities.\n" +
                 "Produce only the Chinese translation, without any additional explanations or commentary. " +
-                "Please translate the following Japanese text into Chinese:\n\n\n" +
+                "Please translate the following ${source.english} text into Chinese:\n\n\n" +
                 "$text<end_of_turn>\n<start_of_turn>model\n"
     },
 
     /** Google Gemma 4（一般聊天模型）。 */
     GEMMA(temperature = 0.4f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f, numbered = true) {
-        override fun compose(text: String, history: List<TranslatedLine>, terms: List<Term>, single: Boolean) =
+        override fun compose(
+            text: String,
+            history: List<TranslatedLine>,
+            terms: List<Term>,
+            single: Boolean,
+            source: SourceLanguage,
+        ) =
             "<|turn>system\n${chatSystem(history, terms, single)}<turn|>\n<|turn>user\n$text<turn|>\n<|turn>model\n"
     },
 
     /** 阿里巴巴 Qwen3.5（一般聊天模型）：ChatML、不思考。 */
     QWEN(temperature = 0.4f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f, numbered = true) {
-        override fun compose(text: String, history: List<TranslatedLine>, terms: List<Term>, single: Boolean) =
+        override fun compose(
+            text: String,
+            history: List<TranslatedLine>,
+            terms: List<Term>,
+            single: Boolean,
+            source: SourceLanguage,
+        ) =
             "<|im_start|>system\n${chatSystem(history, terms, single)}<|im_end|>\n<|im_start|>user\n$text<|im_end|>\n" +
                 "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     },
     ;
+
+    fun supports(source: SourceLanguage): Boolean = source == SourceLanguage.JAPANESE || !japaneseOnly
 
     protected abstract fun compose(
         text: String,
         history: List<TranslatedLine>,
         terms: List<Term>,
         single: Boolean,
+        source: SourceLanguage,
     ): String
 
-    fun prompt(lines: List<String>, history: List<TranslatedLine>, terms: List<Term> = emptyList()): String {
+    /** [source] 是原文的語言；只有提示裡要寫明語言的格式用得到。 */
+    fun prompt(
+        lines: List<String>,
+        history: List<TranslatedLine>,
+        terms: List<Term> = emptyList(),
+        source: SourceLanguage = SourceLanguage.JAPANESE,
+    ): String {
         // 原文裡就算出現像特殊標記的字，也不能變成模型的指令
         val clean = lines.map { it.replace(MARKER, "") }.map { line ->
-            if (hasGlossary) line else terms.fold(line) { text, term -> text.replace(term.source, term.target) }
+            if (hasGlossary) line else terms.fold(line) { text, term -> source.replace(text, term.source, term.target) }
         }
-        val used = terms.filter { term -> lines.any { term.source in it } }
+        val used = terms.filter { term -> lines.any { source.has(it, term.source) } }
             .map { Term(it.source.replace(MARKER, ""), it.target.replace(MARKER, "")) }
         val text = if (numbered && lines.size > 1) {
             clean.withIndex().joinToString("\n") { (i, line) -> "${i + 1}. $line" }
         } else {
             clean.joinToString("\n")
         }
-        return compose(text, history, used, lines.size == 1)
+        return compose(text, history, used, lines.size == 1, source)
     }
 
     /** 模型的輸出 → 一行一句。對不回 [count] 句時回傳 null，呼叫端會改成一句一句翻。 */

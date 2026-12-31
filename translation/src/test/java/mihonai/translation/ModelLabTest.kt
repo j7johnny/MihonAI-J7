@@ -10,19 +10,52 @@ import mihonai.translation.llm.Term
 import mihonai.translation.llm.TextGenerator
 import mihonai.translation.llm.TranslatedLine
 import mihonai.translation.model.ModelCatalog
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import java.io.File
 import java.security.MessageDigest
 
-/** 用真正的模型翻一頁台詞（`.github/workflows/mihonai-models.yml`）；平常的測試不會執行。 */
+/**
+ * 用真正的模型翻一頁台詞（`.github/workflows/mihonai-models.yml`）；平常的測試不會執行。
+ * `MIHONAI_LAB_LANGUAGE` 設成 `ko` 或 `en` 就改翻韓文、英文的台詞（沒設是日文）。
+ */
 @EnabledIfEnvironmentVariable(named = "MIHONAI_LAB_MODEL", matches = ".+")
 class ModelLabTest {
 
     private val directory = File(System.getenv("MIHONAI_LAB_DIRECTORY").orEmpty())
     private val llama = File(System.getenv("MIHONAI_LAB_LLAMA").orEmpty(), "llama-completion")
 
-    private val pages = listOf(
+    private val language = SourceLanguage.of(System.getenv("MIHONAI_LAB_LANGUAGE"))
+
+    /** 同樣的兩頁，各語言的說法。英文照漫畫的習慣全部大寫。 */
+    private val korean = listOf(
+        listOf("야, 진심으로 하는 말이야?", "당연하지. 내가 누군 줄 알아?", "넌 항상 그런 식이구나…", "가자, 미사키!"),
+        listOf(
+            "잠깐만 기다려, 켄타!",
+            "여긴 나한테 맡기고 먼저 가",
+            "그럴 수 있을 리가 없잖아!",
+            "쿠구구구궁",
+            "설마… 그 녀석이 살아 있었다니",
+            "3년 전 그날, 분명히 죽었을 텐데",
+            "흥, 여전히 시끄러운 녀석들이군",
+            "오빠, 배고파~",
+        ),
+    )
+    private val english = listOf(
+        listOf("HEY, ARE YOU SERIOUS?", "OF COURSE. WHO DO YOU THINK I AM?", "YOU'RE ALWAYS LIKE THIS…", "LET'S GO!"),
+        listOf(
+            "WAIT A SECOND, KENTA!",
+            "LEAVE THIS TO ME AND GO ON AHEAD",
+            "THERE'S NO WAY I COULD DO THAT!",
+            "RUMBLE RUMBLE",
+            "IT CAN'T BE… HE WAS ALIVE ALL THIS TIME?",
+            "THREE YEARS AGO, ON THAT DAY, HE SHOULD HAVE DIED",
+            "HMPH, AS NOISY AS EVER, THIS BUNCH",
+            "BIG BROTHER, I'M HUNGRY~",
+        ),
+    )
+    private val japanese = listOf(
         listOf("おい、本気で言ってるのか？", "当たり前だろ。俺を誰だと思ってる", "お前はいつもそうだな…", "行くぞ、美咲！"),
         listOf(
             "ちょっと待ってよ、健太くん！",
@@ -39,6 +72,8 @@ class ModelLabTest {
     @Test
     fun `translates a page line by line`(): Unit = runBlocking {
         val spec = ModelCatalog.llms.single { it.id == System.getenv("MIHONAI_LAB_MODEL") }
+        // 只會日翻中的模型不用試其他語言
+        assumeTrue(spec.supports(language))
         val model = File(directory, spec.file.name)
         ProcessBuilder("curl", "-sSfL", "-o", model.path, spec.file.url).inheritIO().start().waitFor() shouldBe 0
         model.length() shouldBe spec.file.size
@@ -56,10 +91,20 @@ class ModelLabTest {
         val result = File(directory, "result.md")
         result.writeText("### ${spec.name}\n\n| 原文 | 譯文 |\n|---|---|\n")
         // 模型自己不會這樣翻，出現了就是對照表有用
-        val terms = listOf(Term("健太", "阿健"))
+        val name = when (language) {
+            SourceLanguage.JAPANESE -> "健太"
+            SourceLanguage.KOREAN -> "켄타"
+            SourceLanguage.ENGLISH -> "KENTA"
+        }
+        val terms = listOf(Term(name, "阿健"))
+        val pages = when (language) {
+            SourceLanguage.JAPANESE -> japanese
+            SourceLanguage.KOREAN -> korean
+            SourceLanguage.ENGLISH -> english
+        }
         var previous = emptyList<TranslatedLine>()
         val targets = pages.flatMap { page ->
-            val lines = LocalLlm(generator, spec.format).translate(page, previous, terms)
+            val lines = LocalLlm(generator, spec.format).translate(page, previous, terms, language)
             previous = page.zip(lines, ::TranslatedLine)
             previous.forEach { result.appendText("| ${it.source} | ${it.target.replace("|", "\\|")} |\n") }
             lines
@@ -69,8 +114,11 @@ class ModelLabTest {
         targets.size shouldBe pages.sumOf { it.size }
         targets shouldNotContain ""
         targets.any { "阿健" in it } shouldBe true
-        // 沒有照抄日文
-        targets.count { line -> line.none { it in 'ぁ'..'ん' } } / targets.size.toDouble() shouldBeGreaterThan 0.8
+        // 沒有照抄原文
+        val copied = { line: String ->
+            if (language == SourceLanguage.JAPANESE) line.any { it in 'ぁ'..'ん' } else language.isIn(line)
+        }
+        targets.count { !copied(it) } / targets.size.toDouble() shouldBeGreaterThan 0.8
     }
 
     private fun complete(model: File, prompt: String, maxTokens: Int, format: PromptFormat): String {

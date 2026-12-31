@@ -16,11 +16,37 @@ class TranslationSettings(context: Context) {
     private val _enabled = MutableStateFlow(preferences.getBoolean(KEY_ENABLED, false))
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
-    private val _model = MutableStateFlow(ModelCatalog.llm(preferences.getString(KEY_MODEL, null).orEmpty()))
-    val model: StateFlow<LlmSpec> = _model.asStateFlow()
+    private val _sourceLanguage = MutableStateFlow(
+        preferences.getString(KEY_LANGUAGE, null)?.let { code ->
+            SourceLanguage.entries.firstOrNull { it.code == code }
+        },
+    )
 
-    private val _ocr = MutableStateFlow(ModelCatalog.ocr(preferences.getString(KEY_OCR, null).orEmpty()))
-    val ocr: StateFlow<OcrSpec> = _ocr.asStateFlow()
+    /** 原文的語言；null 是自動，照漫畫來源（擴充套件）標示的語言。 */
+    val sourceLanguage: StateFlow<SourceLanguage?> = _sourceLanguage.asStateFlow()
+
+    /** 一部漫畫的原文語言。[source]：它的來源標示的語言代碼。 */
+    fun language(source: String?): SourceLanguage = _sourceLanguage.value ?: SourceLanguage.of(source)
+
+    // 每個語言各選各的模型。日文沿用原本的設定；其他語言另外存，還沒選過時跟著日文選的（見 ModelCatalog.llm）
+    private val models = SourceLanguage.entries.associateWith { MutableStateFlow(storedModel(it)) }
+    private val ocrs = SourceLanguage.entries.associateWith { MutableStateFlow(storedOcr(it)) }
+
+    private fun storedModel(language: SourceLanguage) = ModelCatalog.llm(
+        preferences.getString(key(KEY_MODEL, language), null),
+        language,
+        ModelCatalog.llm(preferences.getString(KEY_MODEL, null).orEmpty()),
+    )
+
+    private fun storedOcr(language: SourceLanguage) = ModelCatalog.ocr(
+        preferences.getString(key(KEY_OCR, language), null),
+        language,
+        ModelCatalog.ocr(preferences.getString(KEY_OCR, null).orEmpty()),
+    )
+
+    fun model(language: SourceLanguage): StateFlow<LlmSpec> = models.getValue(language)
+
+    fun ocr(language: SourceLanguage): StateFlow<OcrSpec> = ocrs.getValue(language)
 
     private val _rereadVertical = MutableStateFlow(preferences.getBoolean(KEY_REREAD, true))
 
@@ -72,14 +98,31 @@ class TranslationSettings(context: Context) {
         preferences.edit().putBoolean(KEY_ENABLED, value).apply()
     }
 
-    fun setModel(value: LlmSpec) {
-        _model.value = value
-        preferences.edit().putString(KEY_MODEL, value.id).apply()
+    fun setSourceLanguage(value: SourceLanguage?) {
+        _sourceLanguage.value = value
+        preferences.edit().putString(KEY_LANGUAGE, value?.code).apply()
     }
 
-    fun setOcr(value: OcrSpec) {
-        _ocr.value = value
-        preferences.edit().putString(KEY_OCR, value.id).apply()
+    fun setModel(language: SourceLanguage, value: LlmSpec) {
+        preferences.edit().putString(key(KEY_MODEL, language), value.id).apply()
+        // 改的是日文時，還沒選過的語言也跟著換
+        models.forEach { (each, model) -> model.value = storedModel(each) }
+    }
+
+    fun setOcr(language: SourceLanguage, value: OcrSpec) {
+        preferences.edit().putString(key(KEY_OCR, language), value.id).apply()
+        ocrs.forEach { (each, ocr) -> ocr.value = storedOcr(each) }
+    }
+
+    /**
+     * 要不要提醒使用者「[language] 的模型還沒下載」。每個語言只有第一次回傳 true，之後永遠不再提醒：
+     * 主要看日文、偶爾直接看英文或韓文原文的人，不該每次開 App 都被提醒一次。
+     */
+    fun remindOnce(language: SourceLanguage): Boolean {
+        val key = "$KEY_REMINDED${language.code}"
+        if (preferences.getBoolean(key, false)) return false
+        preferences.edit().putBoolean(key, true).apply()
+        return true
     }
 
     fun setRereadVertical(value: Boolean) {
@@ -128,7 +171,12 @@ class TranslationSettings(context: Context) {
     }
 
     private companion object {
+        fun key(name: String, language: SourceLanguage) =
+            if (language == SourceLanguage.JAPANESE) name else "${name}_${language.code}"
+
         const val KEY_ENABLED = "enabled"
+        const val KEY_LANGUAGE = "source_language"
+        const val KEY_REMINDED = "reminded_"
         const val KEY_MODEL = "model"
         const val KEY_OCR = "ocr"
         const val KEY_REREAD = "reread_vertical"

@@ -65,6 +65,36 @@ class PageReaderTest {
     }
 
     @Test
+    fun `wrapped korean and english lines are joined the way each language is written`() {
+        val a = box(0, 0, 100, 20)
+        val b = box(0, 20, 100, 40)
+        val c = box(0, 40, 100, 60)
+        fun block(vararg lines: String) =
+            TextBlock(lines.zip(listOf(a, b, c)) { text, box -> OcrLine(text, box, 1f, false) })
+
+        // 韓文用空格分詞，換行的地方要補空格；當成日文讀的時候照舊直接相連
+        val korean = block("어디", "가는", "거야?")
+        korean.text(SourceLanguage.KOREAN) shouldBe "어디 가는 거야?"
+        korean.text shouldBe "어디가는거야?"
+
+        block("WELL…", "I GUESS").text(SourceLanguage.ENGLISH) shouldBe "WELL… I GUESS"
+        // 行尾是連字號：不補空格，連字號留著。斷開的字、口吃、被打斷的話都不會黏錯
+        val broken = block("THAT'S WON-", "DERFUL NEWS, IS-", "N'T IT?")
+        broken.text(SourceLanguage.ENGLISH) shouldBe "THAT'S WON-DERFUL NEWS, IS-N'T IT?"
+        broken.text shouldBe "THAT'S WON- DERFUL NEWS, IS- N'T IT?"
+        block("NO WAY-", "HE'S ALIVE").text(SourceLanguage.ENGLISH) shouldBe "NO WAY-HE'S ALIVE"
+        block("B-", "BUT WHY?").text(SourceLanguage.ENGLISH) shouldBe "B-BUT WHY?"
+        block("WAIT--", "WHAT?").text(SourceLanguage.ENGLISH) shouldBe "WAIT--WHAT?"
+        block("MY MOTHER-IN-", "LAW").text(SourceLanguage.ENGLISH) shouldBe "MY MOTHER-IN-LAW"
+        block("SELF-", "DEFENSE", "-").text(SourceLanguage.ENGLISH) shouldBe "SELF-DEFENSE -"
+        block("-", "WHAT?").text(SourceLanguage.ENGLISH) shouldBe "-WHAT?"
+        // 連字號在行首不算
+        block("WELL", "-KNOWN").text(SourceLanguage.ENGLISH) shouldBe "WELL -KNOWN"
+        // 韓文的連字號不是斷字
+        block("그-", "그게").text(SourceLanguage.KOREAN) shouldBe "그- 그게"
+    }
+
+    @Test
     fun `text is grouped by the bubble it is in`() {
         fun column(text: String, left: Int, top: Int = 100, bottom: Int = 300) =
             OcrLine(text, box(left, top, left + 30, bottom), 1f, true)

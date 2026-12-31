@@ -42,6 +42,7 @@ import kotlinx.coroutines.withContext
 import mihon.app.di.appGraph
 import mihon.core.metro.metroGraph
 import mihonai.translation.R
+import mihonai.translation.SourceLanguage
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.presentation.core.components.material.Scaffold
@@ -74,8 +75,8 @@ class DownloadedTranslationActivity : BaseActivity() {
     }
 }
 
-/** 一部漫畫和它已下載的章節，照閱讀順序。 */
-private class DownloadedManga(val manga: Manga, val chapters: List<Chapter>)
+/** 一部漫畫和它已下載的章節，照閱讀順序。[language]：原文的語言，決定用哪一組模型翻。 */
+private class DownloadedManga(val manga: Manga, val chapters: List<Chapter>, val language: SourceLanguage)
 
 private suspend fun loadDownloads(context: Context): List<DownloadedManga> = withContext(Dispatchers.IO) {
     val downloads = context.appGraph.downloadManager
@@ -86,7 +87,11 @@ private suspend fun loadDownloads(context: Context): List<DownloadedManga> = wit
         .map { manga ->
             val chapters = getChapters.await(manga.id)
             val downloaded = downloads.getDownloadedChapterIds(chapters, manga)
-            DownloadedManga(manga, chapters.filter { it.id in downloaded }.sortedByDescending { it.sourceOrder })
+            DownloadedManga(
+                manga,
+                chapters.filter { it.id in downloaded }.sortedByDescending { it.sourceOrder },
+                ReaderTranslation.language(manga),
+            )
         }
         .filter { it.chapters.isNotEmpty() }
         .sortedBy { it.manga.title }
@@ -105,14 +110,18 @@ private fun DownloadedChapters(padding: PaddingValues) {
     }
     var expanded by rememberSaveable { mutableStateOf<Long?>(null) }
 
-    val setup = engine.setup
-    fun isDone(chapter: Chapter) = results[chapter.id] == setup
+    // 每個語言各有各的模型組合
+    val setups = SourceLanguage.entries.associateWith(engine::setup)
+    fun isDone(item: DownloadedManga, chapter: Chapter) = results[chapter.id] == setups[item.language]
 
-    fun enqueue(chapters: List<Chapter>) {
-        if (engine.isReady()) {
-            translation.enqueue(chapters.filterNot(::isDone).map { it.id })
-        } else {
-            Toast.makeText(context, R.string.mihonai_not_ready, Toast.LENGTH_LONG).show()
+    /** [chapters]：每部漫畫要翻哪幾話。模型還沒下載的語言不排，並告訴使用者是哪個語言。 */
+    fun enqueue(items: List<DownloadedManga>, chapters: (DownloadedManga) -> List<Chapter> = { it.chapters }) {
+        val (ready, missing) = items.partition { engine.isReady(it.language) }
+        translation.enqueue(ready.flatMap { item -> chapters(item).filterNot { isDone(item, it) }.map { it.id } })
+        val languages = missing.map { context.getString(it.language.label) }.distinct()
+        if (languages.isNotEmpty()) {
+            val message = context.getString(R.string.mihonai_not_ready, languages.joinToString("、"))
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -154,7 +163,7 @@ private fun DownloadedChapters(padding: PaddingValues) {
                 item(key = "all") {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.mihonai_downloads_all)) },
-                        modifier = Modifier.clickable { enqueue(loaded.flatMap { it.chapters }) },
+                        modifier = Modifier.clickable { enqueue(loaded) },
                         colors = ListItemDefaults.colors(
                             headlineColor = MaterialTheme.colorScheme.primary,
                         ),
@@ -162,7 +171,7 @@ private fun DownloadedChapters(padding: PaddingValues) {
                 }
                 for (item in loaded) {
                     item(key = "manga-${item.manga.id}") {
-                        val done = item.chapters.count(::isDone)
+                        val done = item.chapters.count { isDone(item, it) }
                         ListItem(
                             modifier = Modifier.clickable {
                                 expanded = item.manga.id.takeIf { it != expanded }
@@ -173,7 +182,7 @@ private fun DownloadedChapters(padding: PaddingValues) {
                             },
                             trailingContent = {
                                 TextButton(
-                                    onClick = { enqueue(item.chapters) },
+                                    onClick = { enqueue(listOf(item)) },
                                     enabled = done < item.chapters.size,
                                 ) { Text(stringResource(R.string.mihonai_downloads_start)) }
                             },
@@ -184,7 +193,9 @@ private fun DownloadedChapters(padding: PaddingValues) {
                             ListItem(
                                 modifier = Modifier.padding(start = 16.dp),
                                 headlineContent = { Text(chapter.name) },
-                                supportingContent = if (results[chapter.id] == ChapterTranslation.FAILED + setup) {
+                                supportingContent = if (
+                                    results[chapter.id] == ChapterTranslation.FAILED + setups[item.language]
+                                ) {
                                     { Text(stringResource(R.string.mihonai_downloads_failed)) }
                                 } else {
                                     null
@@ -197,8 +208,9 @@ private fun DownloadedChapters(padding: PaddingValues) {
                                             TextButton(onClick = { translation.cancel(chapter.id) }) {
                                                 Text(stringResource(R.string.mihonai_downloads_queued))
                                             }
-                                        isDone(chapter) -> Text(stringResource(R.string.mihonai_downloads_done))
-                                        else -> TextButton(onClick = { enqueue(listOf(chapter)) }) {
+                                        isDone(item, chapter) ->
+                                            Text(stringResource(R.string.mihonai_downloads_done))
+                                        else -> TextButton(onClick = { enqueue(listOf(item)) { listOf(chapter) } }) {
                                             Text(stringResource(R.string.mihonai_downloads_start))
                                         }
                                     }

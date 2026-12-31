@@ -1,6 +1,7 @@
 package mihonai.translation.llm
 
 import kotlinx.serialization.Serializable
+import mihonai.translation.SourceLanguage
 import mihonai.translation.Timings
 
 /** 一句原文和它的譯文。 */
@@ -16,17 +17,21 @@ internal class LocalLlm(
     private val format: PromptFormat,
 ) : AutoCloseable by generator {
 
-    /** 逐句翻譯，回傳和 [lines] 一樣多句。[previous]：前一頁的句子，讓人名和語氣接得上。 */
+    /**
+     * 逐句翻譯，回傳和 [lines] 一樣多句。[previous]：前一頁的句子，讓人名和語氣接得上。
+     * [source]：原文的語言。同一個載入好的模型可以輪流翻不同語言的漫畫。
+     */
     suspend fun translate(
         lines: List<String>,
         previous: List<TranslatedLine> = emptyList(),
         terms: List<Term> = emptyList(),
+        source: SourceLanguage = SourceLanguage.JAPANESE,
         timing: Timings.Record? = null,
     ): List<String> {
         val done = previous.takeLast(HISTORY_LINES).toMutableList()
         val out = ArrayList<String>(lines.size)
-        for (batch in batches(lines, format.linesTogether)) {
-            val targets = translateBatch(batch, done, terms, timing, retry = false)
+        for (batch in batches(lines, format.linesTogether, source.batchChars)) {
+            val targets = translateBatch(batch, done, terms, source, timing, retry = false)
             out += targets
             batch.zip(targets) { source, target -> done += TranslatedLine(source, target) }
         }
@@ -41,15 +46,17 @@ internal class LocalLlm(
         lines: List<String>,
         history: List<TranslatedLine>,
         terms: List<Term>,
+        source: SourceLanguage,
         timing: Timings.Record?,
         retry: Boolean,
     ): List<String> {
-        if (lines.size == 1) return listOf(translateLine(lines.single(), history, terms, timing, retry))
-        val together = format.parse(generate(lines, history, terms, timing, retry), lines.size)
+        if (lines.size == 1) return listOf(translateLine(lines.single(), history, terms, source, timing, retry))
+        val together = format.parse(generate(lines, history, terms, source, timing, retry), lines.size)
         if (together?.size == lines.size) return together
         val (first, second) = lines.chunked((lines.size + 1) / 2)
-        val done = translateBatch(first, history, terms, timing, retry = true)
-        return done + translateBatch(second, history + first.zip(done, ::TranslatedLine), terms, timing, retry = true)
+        val done = translateBatch(first, history, terms, source, timing, retry = true)
+        val after = history + first.zip(done, ::TranslatedLine)
+        return done + translateBatch(second, after, terms, source, timing, retry = true)
     }
 
     /** 只有一句時，輸出好幾行或長得不合理，就是把前文也翻了一次：不給前文再翻。 */
@@ -57,13 +64,14 @@ internal class LocalLlm(
         line: String,
         history: List<TranslatedLine>,
         terms: List<Term>,
+        source: SourceLanguage,
         timing: Timings.Record?,
         retry: Boolean,
     ): String {
-        val target = format.parse(generate(listOf(line), history, terms, timing, retry), 1).orEmpty()
+        val target = format.parse(generate(listOf(line), history, terms, source, timing, retry), 1).orEmpty()
         val repeatsHistory = target.size > 1 || target.sumOf { it.length } > line.length * 2 + 8
         if (history.isEmpty() || !repeatsHistory) return target.joinToString("")
-        val withoutHistory = generate(listOf(line), emptyList(), terms, timing, retry = true)
+        val withoutHistory = generate(listOf(line), emptyList(), terms, source, timing, retry = true)
         return format.parse(withoutHistory, 1)?.joinToString("").orEmpty()
     }
 
@@ -71,11 +79,12 @@ internal class LocalLlm(
         lines: List<String>,
         history: List<TranslatedLine>,
         terms: List<Term>,
+        source: SourceLanguage,
         timing: Timings.Record?,
         retry: Boolean,
     ): String {
-        val maxTokens = (lines.sumOf { it.length } * 2 + 32).coerceAtMost(MAX_OUTPUT_TOKENS)
-        val prompt = format.prompt(lines, history.takeLast(HISTORY_LINES), terms)
+        val maxTokens = source.maxTokens(lines).coerceAtMost(MAX_OUTPUT_TOKENS)
+        val prompt = format.prompt(lines, history.takeLast(HISTORY_LINES), terms, source)
         timing?.update {
             requests++
             if (retry) retries++
@@ -106,17 +115,21 @@ internal class LocalLlm(
     companion object {
         const val CONTEXT_SIZE = 3072
         private const val MAX_OUTPUT_TOKENS = 1024
-        private const val MAX_BATCH_CHARS = 400
         private const val HISTORY_LINES = 6
 
         /** 這支手機的處理器能不能執行（需要 64 位元）。 */
         val isSupported: Boolean get() = LlamaNative.isAvailable
 
-        internal fun batches(lines: List<String>, maxLines: Int): List<List<String>> {
+        /** 一次翻幾句：最多 [maxLines] 句、[maxChars] 個字（見 [SourceLanguage.batchChars]）。 */
+        internal fun batches(
+            lines: List<String>,
+            maxLines: Int,
+            maxChars: Int = SourceLanguage.JAPANESE.batchChars,
+        ): List<List<String>> {
             val out = ArrayList<MutableList<String>>()
             var chars = 0
             for (line in lines) {
-                if (out.isEmpty() || out.last().size >= maxLines || chars + line.length > MAX_BATCH_CHARS) {
+                if (out.isEmpty() || out.last().size >= maxLines || chars + line.length > maxChars) {
                     out += mutableListOf<String>()
                     chars = 0
                 }
