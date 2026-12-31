@@ -80,7 +80,7 @@ class ChapterTranslation private constructor(private val context: Context) {
 
     /** 整話連續翻會讓手機很燙：照電池溫度放慢、休息，太熱就停下來等降溫。 */
     private val heat = HeatGovernor(
-        HeatLimits.BACKGROUND,
+        limits = { engine.settings.heat.value.background },
         read = { engine.heat.read() },
         now = SystemClock::elapsedRealtime,
         sleep = { delay(it) },

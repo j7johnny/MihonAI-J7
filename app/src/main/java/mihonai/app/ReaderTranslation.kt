@@ -144,7 +144,7 @@ object ReaderTranslation {
     }
 
     private val heat = HeatGovernor(
-        HeatLimits.READING,
+        limits = { engine.settings.heat.value.reading },
         read = { engine.heat.read() },
         now = SystemClock::elapsedRealtime,
         sleep = { delay(it) },

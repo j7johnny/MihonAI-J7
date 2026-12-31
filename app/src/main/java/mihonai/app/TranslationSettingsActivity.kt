@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -39,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,17 +49,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.util.view.setComposeContent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.KeyboardArrowDown
+import mihonai.translation.HeatMode
+import mihonai.translation.HeatSettings
 import mihonai.translation.NotEnoughMemoryException
 import mihonai.translation.R
 import mihonai.translation.SourceLanguage
@@ -251,6 +257,54 @@ private fun TranslationSettings(language: SourceLanguage?) {
         )
     }
 
+    Header(R.string.mihonai_header_heat)
+    val heatMode by settings.heatMode.collectAsState()
+    val heat by settings.heat.collectAsState()
+    // 電池溫度約一分鐘才變一次
+    val battery by produceState<Float?>(null) {
+        while (true) {
+            value = withContext(Dispatchers.IO) { engine.heat.batteryC() }
+            delay(BATTERY_REFRESH_MS)
+        }
+    }
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.mihonai_heat)) },
+        supportingContent = {
+            Column {
+                Text(stringResource(R.string.mihonai_heat_summary, battery?.let(::degrees) ?: "–"))
+                Choices(HeatMode.entries, heatMode, { it.label }) { settings.setHeatMode(it) }
+            }
+        },
+    )
+    if (heatMode == HeatMode.CUSTOM) {
+        for (item in HeatSettings.Item.entries) {
+            ListItem(
+                headlineContent = { Text(stringResource(item.title, degrees(heat[item]))) },
+                supportingContent = {
+                    Slider(
+                        value = heat[item],
+                        onValueChange = { settings.setHeat(item, it) },
+                        valueRange = item.range,
+                        // 半度一格
+                        steps = ((item.range.endInclusive - item.range.start) * 2).roundToInt() - 1,
+                    )
+                },
+            )
+        }
+    } else {
+        ListItem(
+            headlineContent = {
+                Text(
+                    text = stringResource(
+                        R.string.mihonai_heat_values,
+                        *HeatSettings.Item.entries.map { degrees(heat[it]) }.toTypedArray(),
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+        )
+    }
+
     Header(R.string.mihonai_header_language)
     ListItem(
         headlineContent = { Text(stringResource(R.string.mihonai_language)) },
@@ -270,17 +324,34 @@ private fun TranslationSettings(language: SourceLanguage?) {
             }
         },
     )
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.mihonai_language_models)) },
-        supportingContent = { Choices(SourceLanguage.entries, editing, { it.label }) { editing = it } },
-    )
+
+    // 每個語言各選各的模型：列出每個語言現在用的，點一個就在下面改它的
+    Header(R.string.mihonai_header_models)
+    for (language in SourceLanguage.entries) {
+        key(language) {
+            val itsOcr by settings.ocr(language).collectAsState()
+            val itsModel by settings.model(language).collectAsState()
+            val ready = states[itsOcr.id] == ModelState.Installed && states[itsModel.id] == ModelState.Installed
+            ListItem(
+                modifier = Modifier.selectable(editing == language, role = Role.RadioButton) { editing = language },
+                leadingContent = { RadioButton(selected = editing == language, onClick = null) },
+                headlineContent = { Text(stringResource(language.label)) },
+                supportingContent = {
+                    Text(
+                        stringResource(R.string.mihonai_language_models_of, itsModel.name, itsOcr.name) +
+                            if (ready) "" else "\n" + stringResource(R.string.mihonai_language_models_missing),
+                    )
+                },
+            )
+        }
+    }
 
     // 換語言時整段重來，不然有一瞬間會拿上一個語言選的模型去配這個語言的清單
     key(editing) {
         val ocr by settings.ocr(editing).collectAsState()
         val model by settings.model(editing).collectAsState()
 
-        Header(R.string.mihonai_header_ocr)
+        Header(stringResource(R.string.mihonai_header_ocr_of, stringResource(editing.label)))
         ModelPicker(ModelCatalog.ocrs.filter { it.supports(editing) }, ocr, states, engine.models) {
             settings.setOcr(editing, it)
             ReaderTranslation.onSettingsChanged()
@@ -299,7 +370,7 @@ private fun TranslationSettings(language: SourceLanguage?) {
             }
         }
 
-        Header(R.string.mihonai_header_llm)
+        Header(stringResource(R.string.mihonai_header_llm_of, stringResource(editing.label)))
         ModelPicker(ModelCatalog.llms.filter { it.supports(editing) }, model, states, engine.models) {
             settings.setModel(editing, it)
             ReaderTranslation.onSettingsChanged()
@@ -386,10 +457,13 @@ private fun TranslationSettings(language: SourceLanguage?) {
 }
 
 @Composable
-private fun Header(title: Int) {
+private fun Header(title: Int) = Header(stringResource(title))
+
+@Composable
+private fun Header(title: String) {
     HorizontalDivider()
     Text(
-        text = stringResource(title),
+        text = title,
         modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
@@ -412,6 +486,31 @@ private fun <T> Choices(options: List<T>, selected: T, label: (T) -> Int, onSele
         }
     }
 }
+
+private const val BATTERY_REFRESH_MS = 10_000L
+
+/** 溫度寫成 37 或 37.5。 */
+private fun degrees(celsius: Float): String =
+    if (celsius % 1f == 0f) celsius.toInt().toString() else "%.1f".format(celsius)
+
+private val HeatMode.label: Int
+    get() = when (this) {
+        HeatMode.STANDARD -> R.string.mihonai_heat_standard
+        HeatMode.RELAXED -> R.string.mihonai_heat_relaxed
+        HeatMode.CUSTOM -> R.string.mihonai_heat_custom
+    }
+
+private val HeatSettings.Item.title: Int
+    get() = when (this) {
+        HeatSettings.Item.SLOW -> R.string.mihonai_heat_slow
+        HeatSettings.Item.HALF -> R.string.mihonai_heat_half
+        HeatSettings.Item.STOP -> R.string.mihonai_heat_stop
+        HeatSettings.Item.RESUME -> R.string.mihonai_heat_resume
+        HeatSettings.Item.READ_SLOW -> R.string.mihonai_heat_read_slow
+        HeatSettings.Item.READ_STOP -> R.string.mihonai_heat_read_stop
+        HeatSettings.Item.BALANCED_AT -> R.string.mihonai_heat_balanced
+        HeatSettings.Item.SAVER_AT -> R.string.mihonai_heat_saver
+    }
 
 private val NpuPower?.label: Int
     get() = when (this) {

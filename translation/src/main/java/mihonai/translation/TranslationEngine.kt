@@ -715,7 +715,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     /** 供電選自動時現在該用哪一種：大模型固定一種，其他看電池溫度。 */
     private fun autoPower(spec: LlmSpec): NpuPower {
         val big = NpuPlan.isBig(models.file(spec.file).length())
-        return NpuPower.auto(if (big) null else heat.batteryC(), big)
+        val limits = settings.heat.value
+        return NpuPower.auto(if (big) null else heat.batteryC(), big, limits.balancedAt, limits.saverAt)
     }
 
     /** 這一段裡的翻譯有沒有人在等（見 [patient]）。 */

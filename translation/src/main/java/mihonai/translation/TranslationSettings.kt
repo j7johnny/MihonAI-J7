@@ -64,6 +64,27 @@ class TranslationSettings(context: Context) {
     /** NPU 的供電模式；null 是自動，照手機的溫度決定（見 [NpuPower.auto]）。 */
     val npuPower: StateFlow<NpuPower?> = _npuPower.asStateFlow()
 
+    private val _heatMode = MutableStateFlow(
+        HeatMode.entries.firstOrNull { it.name == preferences.getString(KEY_HEAT_MODE, null) } ?: HeatMode.STANDARD,
+    )
+
+    /** 手機多熱才放慢、停下來，用哪一組溫度。 */
+    val heatMode: StateFlow<HeatMode> = _heatMode.asStateFlow()
+
+    /** 自己調的那一組；還沒調過是 null。 */
+    private var customHeat = HeatSettings.decode(preferences.getString(KEY_HEAT_CUSTOM, null))
+
+    private val _heat = MutableStateFlow(heat(_heatMode.value))
+
+    /** 現在生效的各個溫度。 */
+    val heat: StateFlow<HeatSettings> = _heat.asStateFlow()
+
+    private fun heat(mode: HeatMode) = when (mode) {
+        HeatMode.STANDARD -> HeatSettings.STANDARD
+        HeatMode.RELAXED -> HeatSettings.RELAXED
+        HeatMode.CUSTOM -> customHeat ?: HeatSettings.STANDARD
+    }
+
     private val _detectBubbles = MutableStateFlow(preferences.getBoolean(KEY_BUBBLES, true))
 
     /** 用模型找出對話框；關掉時照字的距離分段。 */
@@ -146,6 +167,22 @@ class TranslationSettings(context: Context) {
         preferences.edit().putString(KEY_NPU_POWER, value?.mode).apply()
     }
 
+    fun setHeatMode(value: HeatMode) {
+        // 第一次選自訂：從現在用的那一組開始調
+        if (value == HeatMode.CUSTOM && customHeat == null) customHeat = _heat.value
+        _heatMode.value = value
+        _heat.value = heat(value)
+        preferences.edit().putString(KEY_HEAT_MODE, value.name).putString(KEY_HEAT_CUSTOM, customHeat?.encode()).apply()
+    }
+
+    /** 自訂時把 [item] 調成 [value]；太靠近的鄰居會一起被推開（見 [HeatSettings.with]）。 */
+    fun setHeat(item: HeatSettings.Item, value: Float) {
+        val changed = (customHeat ?: _heat.value).with(item, value)
+        customHeat = changed
+        if (_heatMode.value == HeatMode.CUSTOM) _heat.value = changed
+        preferences.edit().putString(KEY_HEAT_CUSTOM, changed.encode()).apply()
+    }
+
     fun setDetectBubbles(value: Boolean) {
         _detectBubbles.value = value
         preferences.edit().putBoolean(KEY_BUBBLES, value).apply()
@@ -193,6 +230,8 @@ class TranslationSettings(context: Context) {
         const val KEY_REREAD = "reread_vertical"
         const val KEY_NPU = "npu"
         const val KEY_NPU_POWER = "npu_power"
+        const val KEY_HEAT_MODE = "heat_mode"
+        const val KEY_HEAT_CUSTOM = "heat_custom"
         const val KEY_BUBBLES = "detect_bubbles"
         const val KEY_SKIP_ARTWORK = "skip_artwork"
         const val KEY_REPAIR = "repair_background"

@@ -16,13 +16,133 @@ data class HeatLimits(
     val stop: Float,
     /** 停下來之後，降到這個溫度才繼續。 */
     val resume: Float,
-) {
-    companion object {
-        /** 整話翻譯：在背景連續跑很久，沒有人在等，早一點放慢。 */
-        val BACKGROUND = HeatLimits(slow = 37f, half = 40f, stop = 41.5f, resume = 39f)
+)
 
-        /** 閱讀時先翻後面幾頁：讀的人會比較快追上來，晚一點才放慢。眼前那一頁不受限制。 */
-        val READING = HeatLimits(slow = 40f, half = 41f, stop = 42f, resume = 40.5f)
+/** 溫度的設定用哪一組。 */
+enum class HeatMode {
+    /** 目標是電池不超過 43°C。 */
+    STANDARD,
+
+    /** 全部高 2 度：手機會比較燙，目標是電池不超過 45°C。 */
+    RELAXED,
+
+    /** 每一個溫度自己調。 */
+    CUSTOM,
+}
+
+/**
+ * 可以調的每一個電池溫度（攝氏）。前四個是整話翻譯，接著兩個是閱讀時先翻後面幾頁，最後兩個是 NPU 供電選自動時用的。
+ * 系統自己回報過熱時照樣放慢、停下來，和這裡的數字無關。
+ */
+data class HeatSettings(
+    val slow: Float = 37f,
+    val half: Float = 40f,
+    val stop: Float = 41.5f,
+    val resume: Float = 39f,
+    val readSlow: Float = 40f,
+    val readStop: Float = 42f,
+    val balancedAt: Float = 38f,
+    val saverAt: Float = 40f,
+) {
+    /** 整話翻譯：在背景連續跑很久，沒有人在等，早一點放慢。 */
+    val background: HeatLimits get() = HeatLimits(slow, half, stop, resume)
+
+    /** 閱讀時先翻後面幾頁：讀的人會比較快追上來，晚一點才放慢。眼前那一頁不受限制。 */
+    val reading: HeatLimits
+        get() = HeatLimits(readSlow, (readSlow + readStop) / 2, readStop, readStop - RESUME_GAP)
+
+    /** 可以調的一項；[range] 是它自己的範圍。 */
+    enum class Item(val range: ClosedFloatingPointRange<Float>) {
+        SLOW(34f..43f),
+        HALF(35f..44f),
+        STOP(36f..MAX_C),
+        RESUME(33f..MAX_C - RESUME_GAP),
+        READ_SLOW(34f..44f),
+        READ_STOP(35f..MAX_C),
+        BALANCED_AT(30f..44f),
+        SAVER_AT(31f..MAX_C),
+    }
+
+    operator fun get(item: Item): Float = when (item) {
+        Item.SLOW -> slow
+        Item.HALF -> half
+        Item.STOP -> stop
+        Item.RESUME -> resume
+        Item.READ_SLOW -> readSlow
+        Item.READ_STOP -> readStop
+        Item.BALANCED_AT -> balancedAt
+        Item.SAVER_AT -> saverAt
+    }
+
+    private fun put(item: Item, value: Float): HeatSettings {
+        val v = (Math.round(value * 2) / 2f).coerceIn(item.range)
+        return when (item) {
+            Item.SLOW -> copy(slow = v)
+            Item.HALF -> copy(half = v)
+            Item.STOP -> copy(stop = v)
+            Item.RESUME -> copy(resume = v)
+            Item.READ_SLOW -> copy(readSlow = v)
+            Item.READ_STOP -> copy(readStop = v)
+            Item.BALANCED_AT -> copy(balancedAt = v)
+            Item.SAVER_AT -> copy(saverAt = v)
+        }
+    }
+
+    /**
+     * 把 [item] 調成 [value]（半度一格，不超出範圍）。前後順序不能顛倒（放慢 < 更慢 < 停，平衡 < 省電），
+     * 所以太靠近的鄰居會被一起推開。
+     */
+    fun with(item: Item, value: Float): HeatSettings {
+        val x = put(item, value)
+        return when (item) {
+            Item.SLOW -> maxOf(x.half, x.slow + 1).let { x.copy(half = it, stop = maxOf(x.stop, it + 1)) }
+            Item.HALF -> x.copy(slow = minOf(x.slow, x.half - 1), stop = maxOf(x.stop, x.half + 1))
+            Item.STOP -> minOf(x.half, x.stop - 1).let {
+                x.copy(half = it, slow = minOf(x.slow, it - 1), resume = minOf(x.resume, x.stop - RESUME_GAP))
+            }
+            Item.RESUME -> x.copy(stop = maxOf(x.stop, x.resume + RESUME_GAP))
+            Item.READ_SLOW -> x.copy(readStop = maxOf(x.readStop, x.readSlow + 1))
+            Item.READ_STOP -> x.copy(readSlow = minOf(x.readSlow, x.readStop - 1))
+            Item.BALANCED_AT -> x.copy(saverAt = maxOf(x.saverAt, x.balancedAt + 1))
+            Item.SAVER_AT -> x.copy(balancedAt = minOf(x.balancedAt, x.saverAt - 1))
+        }
+    }
+
+    /** 存檔讀回來的數字：壞掉的、超出範圍的、順序顛倒的都修好，往安全（低）的那邊修。 */
+    fun tidy(): HeatSettings =
+        Item.entries.fold(this) { x, item -> x.put(item, x[item].takeIf { it.isFinite() } ?: STANDARD[item]) }
+            .let { it.with(Item.STOP, it.stop) }
+            .let { it.with(Item.READ_STOP, it.readStop) }
+            .let { it.with(Item.SAVER_AT, it.saverAt) }
+
+    /** 存成一行字。 */
+    fun encode(): String = Item.entries.joinToString(",") { this[it].toString() }
+
+    companion object {
+        /** 不管怎麼調，電池到這個溫度一定停。再高電池老化得很快，機身也會燙手。 */
+        const val MAX_C = 45f
+        private const val RESUME_GAP = 1.5f
+
+        val STANDARD = HeatSettings()
+
+        val RELAXED = HeatSettings(
+            slow = 39f,
+            half = 42f,
+            stop = 43.5f,
+            resume = 41f,
+            readSlow = 42f,
+            readStop = 44f,
+            balancedAt = 40f,
+            saverAt = 42f,
+        )
+
+        /** [encode] 的反過來；看不懂的回傳 null。 */
+        fun decode(text: String?): HeatSettings? {
+            val values = text?.split(',')?.map { it.toFloatOrNull()?.takeIf(Float::isFinite) ?: return null }
+                ?: return null
+            if (values.size != Item.entries.size) return null
+            return Item.entries.zip(values).fold(STANDARD) { x, (item, value) -> x.put(item, value) }.tidy()
+        }
     }
 }
 
@@ -92,7 +212,8 @@ data class HeatState(val level: HeatLevel, val batteryC: Float?)
  * 同一個只給一條工作線用。
  */
 class HeatGovernor(
-    private val limits: HeatLimits,
+    /** 現在的溫度界線：設定隨時可能改。 */
+    private val limits: () -> HeatLimits,
     private val read: () -> HeatReading,
     private val now: () -> Long,
     private val sleep: suspend (Long) -> Unit,
@@ -103,6 +224,9 @@ class HeatGovernor(
 
     private var reading = HeatReading(null)
     private var readAt = Long.MIN_VALUE / 2
+
+    /** 上次用的界線：改了就馬上重新判斷，不照舊的界線繼續停著。 */
+    private var used: HeatLimits? = null
 
     /** 從什麼時候開始停的；沒有停著是 null。休息被取消再進來也接著算。 */
     private var stoppedAt: Long? = null
@@ -155,15 +279,18 @@ class HeatGovernor(
     @Synchronized
     private fun check(): HeatState {
         val time = now()
+        val lines = limits()
         val every = if (state.level == HeatLevel.STOP) STOP_WAIT_MS / 2 else READ_EVERY_MS
-        if (time - readAt < every) return state
-        // 很久沒量了（上次是昨天翻的）：當時多熱和現在沒有關係
-        val stale = time - readAt > STALE_MS
-        val previous = if (stale) HeatLevel.COOL else state.level
-        if (stale) stoppedAt = null
+        if (time - readAt < every && lines == used) return state
+        // 很久沒量了（上次是昨天翻的），或把停下來的溫度調高了：之前算的等級不算數。
+        // 改別的界線只是馬上重新判斷，停著的照樣要降到（新的）繼續的溫度才放行
+        val fresh = time - readAt > STALE_MS || used?.let { lines.stop > it.stop } == true
+        val previous = if (fresh) HeatLevel.COOL else state.level
+        if (fresh) stoppedAt = null
+        used = lines
         readAt = time
         reading = read()
-        return publish(HeatState(HeatRule.level(reading, previous, limits), reading.batteryC), time)
+        return publish(HeatState(HeatRule.level(reading, previous, lines), reading.batteryC), time)
     }
 
     /** 用 [check] 剛讀到的那一次：馬上再問一次，系統可能不給發熱指數。 */
@@ -172,7 +299,7 @@ class HeatGovernor(
         val time = now()
         if (time - (stoppedAt ?: time) < STOP_MAX_MS) return stopped
         val headroom = reading.headroom ?: 0f
-        val stillTooHot = reading.status >= 3 || headroom >= 1.1f || (reading.batteryC ?: 0f) >= limits.stop - 1f
+        val stillTooHot = reading.status >= 3 || headroom >= 1.1f || (reading.batteryC ?: 0f) >= limits().stop - 1f
         return if (stillTooHot) stopped else publish(HeatState(HeatLevel.HOT, reading.batteryC), time)
     }
 

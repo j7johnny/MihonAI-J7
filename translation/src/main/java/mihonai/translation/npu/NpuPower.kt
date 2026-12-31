@@ -14,24 +14,18 @@ enum class NpuPower(val mode: String) {
     ;
 
     companion object {
-        /** 自動：電池到這個溫度用平衡。 */
-        const val BALANCED_AT = 38f
-
-        /** 自動：到這個溫度用省電。 */
-        const val SAVER_AT = 40f
-
         fun of(mode: String?): NpuPower? = entries.firstOrNull { it.mode == mode }
 
         /**
-         * 自動：照電池溫度 [celsius]，平常用高效能，手機熱了就省一點，晚一點才會熱到要休息。
-         * 不會用到全速：時脈鎖在最高，快不了多少，卻是最燙的。
+         * 自動：照電池溫度 [celsius]，平常用高效能，到 [balancedAt] 度用平衡，到 [saverAt] 度用省電：
+         * 手機熱了就省一點，晚一點才會熱到要休息。不會用到全速：時脈鎖在最高，快不了多少，卻是最燙的。
          * [big]：很大的模型（見 [NpuPlan.isBig]）一律用平衡。它們各種模式差不多快，重新載入一次卻要很久，不值得照溫度換。
          */
-        fun auto(celsius: Float?, big: Boolean): NpuPower = when {
+        fun auto(celsius: Float?, big: Boolean, balancedAt: Float, saverAt: Float): NpuPower = when {
             big -> BALANCED
             celsius == null -> HIGH
-            celsius >= SAVER_AT -> SAVER
-            celsius >= BALANCED_AT -> BALANCED
+            celsius >= saverAt -> SAVER
+            celsius >= balancedAt -> BALANCED
             else -> HIGH
         }
 

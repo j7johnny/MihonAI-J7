@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test
 
 class HeatTest {
 
-    private val limits = HeatLimits.BACKGROUND
+    private val limits = HeatSettings.STANDARD.background
 
     @Test
     fun `battery temperature decides the level and it takes a cooler battery to go back`() {
@@ -40,7 +40,8 @@ class HeatTest {
     private class Phone(var celsius: Float, var onSleep: Phone.() -> Unit = {}) {
         var time = 0L
         val slept = ArrayList<Long>()
-        val governor = HeatGovernor(HeatLimits.BACKGROUND, { HeatReading(celsius) }, { time }) {
+        var settings = HeatSettings.STANDARD
+        val governor = HeatGovernor({ settings.background }, { HeatReading(celsius) }, { time }) {
             slept += it
             time += it
             onSleep()
@@ -186,13 +187,91 @@ class HeatTest {
     }
 
     @Test
+    fun `raising the limits lets a stopped job go on at once`() {
+        runBlocking {
+            val phone = Phone(42f)
+            // 停著的時候把設定放寬：不用等下一次量溫度，也不用降到原本的 39°C
+            phone.onSleep = { settings = HeatSettings.RELAXED }
+            phone.governor.rest() shouldBe HeatGovernor.STOP_WAIT_MS
+            phone.governor.state.level shouldBe HeatLevel.HOT
+        }
+    }
+
+    @Test
+    fun `changing another limit does not let a stopped job go on early`() {
+        runBlocking {
+            // 42°C 停下來，降到 40.5°C（還沒到繼續的 39°C）時只改了「開始放慢」
+            val phone = Phone(42f)
+            phone.onSleep = {
+                celsius = 40.5f
+                settings = HeatSettings.STANDARD.with(HeatSettings.Item.SLOW, 36.5f)
+                if (time == 3 * HeatGovernor.STOP_WAIT_MS) throw CancellationException()
+            }
+            shouldThrow<CancellationException> { phone.governor.rest() }
+            phone.governor.state.level shouldBe HeatLevel.STOP
+            // 把「降到幾度繼續」從 39°C 調高到 40°C，電池也降到 40°C：照新的溫度放行，不用等下一次量
+            phone.onSleep = {}
+            phone.celsius = 40f
+            phone.settings = phone.settings.with(HeatSettings.Item.RESUME, 40f)
+            phone.governor.rest() shouldBe 0L
+            phone.governor.state.level shouldBe HeatLevel.HOT
+        }
+    }
+
+    @Test
+    fun `the standard settings are the limits measured on the phone`() {
+        HeatSettings.STANDARD.background shouldBe HeatLimits(slow = 37f, half = 40f, stop = 41.5f, resume = 39f)
+        HeatSettings.STANDARD.reading shouldBe HeatLimits(slow = 40f, half = 41f, stop = 42f, resume = 40.5f)
+        HeatSettings.RELAXED.background shouldBe HeatLimits(slow = 39f, half = 42f, stop = 43.5f, resume = 41f)
+    }
+
+    @Test
+    fun `changing one temperature keeps the others in order and in range`() {
+        val standard = HeatSettings.STANDARD
+        // 半度一格
+        standard.with(HeatSettings.Item.SLOW, 36.26f).slow shouldBe 36.5f
+        // 放慢調到比「更慢」還高：後面的一起往上推
+        standard.with(HeatSettings.Item.SLOW, 42f).let { listOf(it.slow, it.half, it.stop) } shouldBe
+            listOf(42f, 43f, 44f)
+        // 停下來的溫度調低：前面的和「降到幾度繼續」一起往下
+        standard.with(HeatSettings.Item.STOP, 38f).let { listOf(it.slow, it.half, it.stop, it.resume) } shouldBe
+            listOf(36f, 37f, 38f, 36.5f)
+        // 不管怎麼調都不超過 45°C
+        standard.with(HeatSettings.Item.STOP, 60f).stop shouldBe HeatSettings.MAX_C
+        standard.with(HeatSettings.Item.RESUME, 60f).let { it.resume to it.stop } shouldBe (43.5f to 45f)
+        standard.with(HeatSettings.Item.READ_SLOW, 44f).let { it.readSlow to it.readStop } shouldBe (44f to 45f)
+        standard.with(HeatSettings.Item.READ_STOP, 39f).let { it.readSlow to it.readStop } shouldBe (38f to 39f)
+        standard.with(HeatSettings.Item.BALANCED_AT, 41f).let { it.balancedAt to it.saverAt } shouldBe (41f to 42f)
+        standard.with(HeatSettings.Item.SAVER_AT, 36f).let { it.balancedAt to it.saverAt } shouldBe (35f to 36f)
+    }
+
+    @Test
+    fun `saved settings come back the same and broken ones are repaired`() {
+        val custom = HeatSettings.STANDARD.with(HeatSettings.Item.STOP, 43f).with(HeatSettings.Item.SAVER_AT, 44.5f)
+        HeatSettings.decode(custom.encode()) shouldBe custom
+        HeatSettings.decode(null) shouldBe null
+        HeatSettings.decode("37,40") shouldBe null
+        HeatSettings.decode("a,b,c,d,e,f,g,h") shouldBe null
+        HeatSettings.decode("37,40,Infinity,39,40,42,38,40") shouldBe null
+        HeatSettings.decode("37,40,NaN,39,40,42,38,40") shouldBe null
+        // 順序顛倒、超出範圍的：往安全的那邊修
+        val broken = HeatSettings.decode("50,30,99,99,60,10,90,20")!!
+        (broken.slow < broken.half && broken.half < broken.stop) shouldBe true
+        (broken.stop <= HeatSettings.MAX_C && broken.resume <= broken.stop - 1.5f) shouldBe true
+        (broken.readSlow < broken.readStop && broken.balancedAt < broken.saverAt) shouldBe true
+    }
+
+    @Test
     fun `automatic npu power follows the battery and big models stay balanced`() {
-        NpuPower.auto(30f, big = false) shouldBe NpuPower.HIGH
-        NpuPower.auto(38f, big = false) shouldBe NpuPower.BALANCED
-        NpuPower.auto(40f, big = false) shouldBe NpuPower.SAVER
-        NpuPower.auto(null, big = false) shouldBe NpuPower.HIGH
-        NpuPower.auto(30f, big = true) shouldBe NpuPower.BALANCED
-        NpuPower.auto(45f, big = true) shouldBe NpuPower.BALANCED
+        fun auto(celsius: Float?, big: Boolean = false) = NpuPower.auto(celsius, big, balancedAt = 38f, saverAt = 40f)
+        auto(30f) shouldBe NpuPower.HIGH
+        auto(38f) shouldBe NpuPower.BALANCED
+        auto(40f) shouldBe NpuPower.SAVER
+        auto(null) shouldBe NpuPower.HIGH
+        auto(30f, big = true) shouldBe NpuPower.BALANCED
+        auto(45f, big = true) shouldBe NpuPower.BALANCED
+        // 界線可以自己調
+        NpuPower.auto(38f, big = false, balancedAt = 40f, saverAt = 42f) shouldBe NpuPower.HIGH
         NpuPower.of("power_saver") shouldBe NpuPower.SAVER
         NpuPower.of(null) shouldBe null
     }
