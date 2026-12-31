@@ -3,6 +3,8 @@ package mihonai.app
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
 import android.util.LruCache
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
@@ -32,6 +34,7 @@ import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihon.app.di.appGraph
 import mihon.core.metro.metroGraph
+import mihonai.translation.PageAbove
 import mihonai.translation.PageTranslation
 import mihonai.translation.SourceLanguage
 import mihonai.translation.Timings
@@ -44,6 +47,7 @@ import tachiyomi.domain.manga.model.Manga
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.util.Collections
 import java.util.WeakHashMap
@@ -94,9 +98,12 @@ object ReaderTranslation {
     private val _peeking = MutableStateFlow<Set<ReaderPage>>(emptySet())
     val peeking: StateFlow<Set<ReaderPage>> = _peeking.asStateFlow()
 
-    /** 剛畫好的幾頁：看完原文回來時不用重畫。 */
-    private val drawn = object : LruCache<String, Pair<PageTranslation, ByteArray>>(DRAWN_BYTES) {
-        override fun sizeOf(key: String, value: Pair<PageTranslation, ByteArray>) = value.second.size
+    /** 檢視器拿到的那一版是照哪個狀態畫的（[TranslationEngine.version]）。 */
+    private val versions: MutableMap<ReaderPage, Long> = Collections.synchronizedMap(WeakHashMap())
+
+    /** 剛畫好的幾頁：看完原文回來時不用重畫。前面是畫的時候的譯文和狀態，不一樣了就要重畫。 */
+    private val drawn = object : LruCache<String, Pair<Any, ByteArray>>(DRAWN_BYTES) {
+        override fun sizeOf(key: String, value: Pair<Any, ByteArray>) = value.second.size
     }
     private val finished = pageSet()
     private val failed = pageSet()
@@ -109,6 +116,13 @@ object ReaderTranslation {
 
     /** 改設定之前就換上譯文、畫面上還是舊譯文的頁。 */
     private val stale = pageSet()
+
+    /** 有字被圖片上緣、下緣切到的頁（條漫的一句話常被切成兩張圖）。 */
+    private val cutTop = pageSet()
+    private val cutBottom = pageSet()
+
+    /** 和上一頁都翻好了、兩頁之間有被切開的字還沒接的頁（見 [join]）。 */
+    private val unjoined = pageSet()
 
     /** 上面幾個集合改變時加一，讓等著的工作重看一次有沒有事做。 */
     private val progress = MutableStateFlow(0)
@@ -222,6 +236,7 @@ object ReaderTranslation {
             val translated = try {
                 val language = language(page.mangaId)
                 val key = engine.key(bytes, language)
+                versions[page] = engine.version(key)
                 engine.cached(key, page.mangaId, language)?.let { translation ->
                     val entry = measuring(page, key)
                     entry.timing.describe(translation, language)
@@ -356,6 +371,7 @@ object ReaderTranslation {
         failed.clear()
         prepared.clear()
         unrepaired.clear()
+        listOf(cutTop, cutBottom, unjoined).forEach { it.clear() }
         drawn.evictAll()
         _peeking.value = emptySet()
         _status.value = Status.Idle
@@ -382,6 +398,7 @@ object ReaderTranslation {
         }
         launch { each({ it !in finished && it !in failed }, ::process) }
         launch { each({ it in unrepaired }, ::repair) }
+        launch { each({ it in unjoined }, ::join) }
         launch {
             val wanted = { page: ReaderPage ->
                 page !in prepared && page !in finished && page !in failed &&
@@ -444,7 +461,10 @@ object ReaderTranslation {
             }
             finished += page
             _status.value = Status.Idle
-            if (translation != null) entry?.timing?.describe(translation, image.language)
+            if (image != null && translation != null) {
+                entry?.timing?.describe(translation, image.language)
+                noteSeams(page, translation)
+            }
             if (image == null || translation == null || translation.blocks.isEmpty()) {
                 synchronized(measurements) {
                     val empty = entry ?: measurement(page)
@@ -476,6 +496,66 @@ object ReaderTranslation {
         } finally {
             progress.update { it + 1 }
         }
+    }
+
+    /** 記下這一頁有沒有被切到的字；隔壁那一頁也翻好了、中間有這種字，就排進 [unjoined]。平常什麼都不會排。 */
+    private fun noteSeams(page: ReaderPage, translation: PageTranslation) {
+        if (translation.cutTop.isNotEmpty()) cutTop += page
+        if (translation.cutBottom.isNotEmpty()) cutBottom += page
+        val before = beside(page, -1)
+        if (before != null && before in finished && (page in cutTop || before in cutBottom)) unjoined += page
+        val after = beside(page, 1)
+        if (after != null && after in finished && (page in cutBottom || after in cutTop)) unjoined += after
+    }
+
+    /** 同一話裡的上一頁（[offset] 是 -1）或下一頁（1）。 */
+    private fun beside(page: ReaderPage, offset: Int): ReaderPage? = try {
+        page.chapter.pages?.getOrNull(page.index + offset)
+    } catch (_: UninitializedPropertyAccessException) {
+        null
+    }
+
+    /**
+     * [page] 和上一頁之間被切開的字接起來翻；接得起來的話，兩頁都換上（見 [TranslationEngine.join]）。
+     * 讀者翻走而沒做完的留在 [unjoined] 裡，翻回來時再做。
+     */
+    private suspend fun join(page: ReaderPage) {
+        attempt(page) {
+            val before = beside(page, -1) ?: return@attempt
+            val image = image(page) ?: return@attempt
+            val translation = cached(image, page.mangaId) ?: return@attempt
+            // 上一頁的圖只用來算鑰匙，不留著
+            val key = image(before)?.key ?: return@attempt
+            val above = engine.cached(key, before.mangaId, image.language) ?: return@attempt
+            engine.join(above(before, key, above, image.bytes), image.key, image.language, translation, page.mangaId)
+            // 存好之後才被中斷也沒關係：再做一次時會發現畫面上的還是舊的
+            withContext(NonCancellable) {
+                mend(before, key, above)
+                mend(page, image.key, translation)
+            }
+        }
+        unjoined -= page
+        progress.update { it + 1 }
+    }
+
+    /**
+     * 上一頁 [page] 和下面那一頁（圖是 [below]）的接縫要用的東西。
+     * 上一頁的圖要用到才讀，而且兩張都只解開靠接縫的那幾列。
+     */
+    private fun above(page: ReaderPage, key: String, translation: PageTranslation, below: ByteArray) = PageAbove(
+        key,
+        translation,
+        bottom = { rows -> bytes(page)?.let { decodeRows(it, translation.height - rows, translation.height) } },
+        top = { rows -> decodeRows(below, 0, rows) },
+    )
+
+    /** 畫面上的那一版是接縫換上譯文之前（或之後又改了）畫的：重畫。 */
+    private suspend fun mend(page: ReaderPage, key: String, translation: PageTranslation) {
+        val version = engine.version(key)
+        val outdated = synchronized(shown) {
+            shown.keys.any { it.base === page && (versions[it] ?: 0L) != version }
+        }
+        if (outdated) image(page)?.let { show(page, it, translation, timing = null) { true } }
     }
 
     private suspend fun repair(page: ReaderPage) {
@@ -540,8 +620,13 @@ object ReaderTranslation {
         // 讀者剛好在這時翻走也要做完：這一頁不會再處理一次，停在一半就會一直是原圖或讀取中
         withContext(NonCancellable) {
             // 先畫好再換，讀者就不會看到讀取中的圈圈
+            val version = engine.version(image.key)
             draw(image.key, image.bytes, translation, timing)
-            pages.forEach { reload(it) }
+            pages.forEach {
+                // 檢視器要過一下才會來拿圖：先記下，不然緊接著的 [mend] 會以為畫面上還是舊的
+                versions[it] = version
+                reload(it)
+            }
         }
     }
 
@@ -550,10 +635,14 @@ object ReaderTranslation {
 
     /** [manga]：不在閱讀器裡的頁不知道自己是哪一部漫畫的，要由呼叫端給。 */
     private suspend fun image(page: ReaderPage, manga: Long? = page.mangaId): Image? = withContext(Dispatchers.IO) {
-        val stream = page.stream ?: return@withContext null
-        val bytes = ((stream as? TranslatedStream)?.original ?: stream)().use { it.readBytes() }
+        val bytes = bytes(page) ?: return@withContext null
         val language = language(manga)
         Image(engine.key(bytes, language), bytes, language)
+    }
+
+    private fun bytes(page: ReaderPage): ByteArray? {
+        val stream = page.stream ?: return null
+        return ((stream as? TranslatedStream)?.original ?: stream)().use { it.readBytes() }
     }
 
     private suspend fun translate(
@@ -585,6 +674,25 @@ object ReaderTranslation {
                 timing.publish(logNow = !engine.needsRepair(image.key, it))
             }
         }
+
+    /**
+     * 整話翻譯：[page] 和緊鄰的上一頁 [above] 之間被切開的字接起來翻（條漫的一句話常被切成兩張圖）。
+     * 兩頁都沒有這種字時什麼都不做。
+     */
+    suspend fun joinInBackground(
+        above: ReaderPage,
+        previous: PageTranslation,
+        page: ReaderPage,
+        translation: PageTranslation,
+        manga: Long,
+    ) {
+        if (previous.cutBottom.isEmpty() && translation.cutTop.isEmpty()) return
+        attempt(page) {
+            val image = image(page, manga) ?: return@attempt
+            val key = image(above, manga)?.key ?: return@attempt
+            engine.join(above(above, key, previous, image.bytes), image.key, image.language, translation, manga)
+        }
+    }
 
     suspend fun readInBackground(page: ReaderPage, manga: Long) {
         if (!engine.canReadAhead(language(manga))) return
@@ -629,8 +737,10 @@ object ReaderTranslation {
         translation: PageTranslation,
         timing: Timings.Record?,
     ): ByteArray? {
-        if (translation.blocks.isEmpty()) return null
-        drawn[key]?.let { (drawnFrom, image) -> if (drawnFrom == translation) return image }
+        // 畫到一半才補好背景、接縫才換上譯文的話，這一張記的還是舊的狀態，下次就會重畫
+        val version = engine.version(key)
+        if (translation.blocks.isEmpty() && version == 0L) return null
+        drawn[key]?.let { (drawnFrom, image) -> if (drawnFrom == translation to version) return image }
         val decoding = Timings.now()
         val bitmap = decode(bytes)
         timing?.update { decodeMs += Timings.now() - decoding }
@@ -647,7 +757,7 @@ object ReaderTranslation {
                 encodeMs += Timings.now() - encoding
                 outputBytes = result.size
             }
-            drawn.put(key, translation to result)
+            drawn.put(key, (translation to version) to result)
         }
     }
 
@@ -668,6 +778,30 @@ object ReaderTranslation {
                     decoder.recycle()
                 }
             }
+    }
+
+    /**
+     * 只解開第 [top] 列到第 [bottom] 列：條漫的一張圖很長，接縫只需要靠邊的一小段。
+     * 系統不能只解開一部分的格式，就整張解開再裁。
+     */
+    private fun decodeRows(bytes: ByteArray, top: Int, bottom: Int): Bitmap? {
+        val region = try {
+            @Suppress("DEPRECATION") // 新的寫法要 Android 12
+            BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+        } catch (_: IOException) {
+            null
+        }
+        if (region != null) {
+            try {
+                if (bottom > region.height) return null
+                region.decodeRegion(Rect(0, top, region.width, bottom), null)?.let { return it }
+            } finally {
+                region.recycle()
+            }
+        }
+        val whole = decodeStill(bytes) ?: return null
+        if (bottom > whole.height) return null
+        return Bitmap.createBitmap(whole, 0, top, whole.width, bottom - top).also { if (it !== whole) whole.recycle() }
     }
 
     private const val MAX_PIXELS = 40_000_000L

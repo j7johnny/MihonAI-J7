@@ -31,6 +31,7 @@ import mihonai.translation.npu.NpuOcr
 import mihonai.translation.npu.NpuPlan
 import mihonai.translation.npu.NpuStuckException
 import mihonai.translation.npu.QnnCompiler
+import mihonai.translation.ocr.CutText
 import mihonai.translation.ocr.LineReader
 import mihonai.translation.ocr.MlKitReader
 import mihonai.translation.ocr.OrtModel
@@ -41,6 +42,7 @@ import mihonai.translation.ocr.PageReader
 import mihonai.translation.ocr.Pixels
 import mihonai.translation.ocr.TextBlock
 import mihonai.translation.render.PageRenderer
+import mihonai.translation.render.Seam
 import mihonai.translation.text.OpenCC
 import mihonai.translation.text.TaiwanTerms
 import mihonai.translation.vision.BubbleDetector
@@ -55,6 +57,18 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** 這支手機的記憶體不夠載入選擇的模型。 */
 class NotEnoughMemoryException : IllegalStateException("Not enough memory")
+
+/**
+ * 接在上面的那一張圖（條漫的上一張）：它的鑰匙和翻好的結果。一句話被切成兩張圖時，兩張接起來才讀得到完整的
+ * （見 [TranslationEngine.join]）。圖要用到才解開，而且只要靠接縫的幾列：
+ * [bottom] 解開它最下面幾列，[top] 解開下面那一張最上面幾列。每次都要是新解開的，用完會被回收。
+ */
+class PageAbove(
+    val key: String,
+    val translation: PageTranslation,
+    val bottom: (rows: Int) -> Bitmap?,
+    val top: (rows: Int) -> Bitmap?,
+)
 
 /**
  * 整頁漫畫的地端翻譯：找字、讀字（ONNX Runtime）→ 翻譯（llama.cpp，CPU 或 NPU）→ 台灣用語（OpenCC）→ 畫回原圖。
@@ -99,7 +113,11 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     /** 讀好字、還沒翻的頁。讀者翻走又翻回來時也不用重讀。 */
     private val readings = LruCache<String, Reading>(READINGS)
 
-    private class Reading(val width: Int, val height: Int, val blocks: List<TextBlock>)
+    /** [cut]：被圖片上緣、下緣切到的是哪幾塊（見 [CutText]）。它們照樣在 [blocks] 裡。 */
+    private class Reading(val width: Int, val height: Int, val blocks: List<TextBlock>, val cut: CutText.Found)
+
+    /** 和上一張圖接起來的那一帶（見 [Seam]），以及在上面讀到、被接縫切開的字。[key] 是存接縫的結果用的。 */
+    private class Band(val key: String, val joined: Seam.Band, val blocks: List<TextBlock>)
 
     /** 這次開 App 在 NPU 上失敗過的模型，直接用 CPU。 */
     private val npuRejected: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -186,7 +204,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                     ocrMs += ocrElapsed
                 }
                 Log.i(TAG, "${blocks.size} blocks: OCR ${SystemClock.elapsedRealtime() - started} ms")
-                Reading(pixels.width, pixels.height, blocks)
+                Reading(pixels.width, pixels.height, blocks, CutText.find(pixels, blocks))
                     .also { if (isCurrent(key, language)) readings.put(id, it) }
             }
         }
@@ -232,34 +250,42 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             withContext(Dispatchers.Default) {
                 // 用語字典第一次載入要零點幾秒，趁模型在翻譯時準備好
                 launch { converter.warmUp() }
-                translate(key, language, reading, manga, previous, timing)
+                timing?.update {
+                    width = reading.width
+                    height = reading.height
+                    blocks = reading.blocks.size
+                }
+                val (blocks, terms) = translate(reading.blocks, language, manga, previous, timing)
+                // 被圖片邊緣切到的字照樣翻，只是多記下是哪幾塊
+                PageTranslation(reading.width, reading.height, blocks, terms, reading.cut.top, reading.cut.bottom)
+                    .also {
+                        if (isCurrent(key, language)) save(key, it)
+                        timing?.update { pipelineEnd = Timings.now() }
+                    }
             }
         }
     }
 
+    /** 回傳翻出來的句子，和它們用到的人名對照。 */
     private suspend fun translate(
-        key: String,
+        blocks: List<TextBlock>,
         language: SourceLanguage,
-        reading: Reading,
         manga: Long?,
         previous: PageTranslation?,
         timing: Timings.Record?,
-    ): PageTranslation {
+    ): Pair<List<TranslatedBlock>, List<Term>> {
         val spec = settings.model(language).value
         val started = SystemClock.elapsedRealtime()
         // 每一塊字的幾行接成一句，怎麼接要看語言
-        val text = reading.blocks.associateWith { it.text(language) }
+        val text = blocks.associateWith { it.text(language) }
         val wanted = if (skips(language, spec.format.japaneseOnly, text.values)) {
             emptyList()
         } else {
-            reading.blocks.filter { isWorthTranslating(text.getValue(it), language) }
+            blocks.filter { isWorthTranslating(text.getValue(it), language) }
         }
         val sources = wanted.map(text::getValue)
         val terms = terms(manga, sources, language)
         timing?.update {
-            width = reading.width
-            height = reading.height
-            blocks = reading.blocks.size
             lines = wanted.size
             sourceChars = sources.sumOf { it.length }
             model = spec.id
@@ -283,11 +309,128 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         if (manga != null && translated.isNotEmpty()) glossaries.observe(manga, sources, language)
         // 只記留下來的句子用到的對照，之後 [cached] 才比得出對照表有沒有改過
         val used = terms.filter { term -> translated.any { language.has(it.source, term.source) } }
-        return PageTranslation(reading.width, reading.height, translated, used).also {
-            if (isCurrent(key, language)) save(key, it)
-            timing?.update { pipelineEnd = Timings.now() }
+        return translated to used
+    }
+
+    /**
+     * 條漫：[page]（鑰匙是 [key]）和上一張圖 [above] 之間被切開的字，兩張各自只讀得到半句。
+     * 把兩張靠接縫的地方接起來再讀、再翻一次，另外存起來；之後 [render] 兩張圖時，用它取代各自翻的那半句。
+     * 沒有這種字、兩張圖接不起來、或試過了，就什麼都不做：兩張圖維持各翻各的，和沒有這個功能時一樣。
+     * [language] 要和算兩張圖的鑰匙時用的一樣。
+     */
+    suspend fun join(
+        above: PageAbove,
+        key: String,
+        language: SourceLanguage,
+        page: PageTranslation,
+        manga: Long? = null,
+    ) {
+        val band = band(above, key, language, page, manga) ?: return
+        translating.withLock {
+            if (cached(band.key, manga, language) != null) return@withLock
+            withContext(Dispatchers.Default) {
+                // 這句話是從上一張圖開始的，所以前文也是上一張的。不算進哪一頁的速度紀錄
+                val (blocks, terms) = translate(band.blocks, language, manga, above.translation, timing = null)
+                val seam = PageTranslation(band.joined.pixels.width, band.joined.pixels.height, blocks, terms)
+                val replaces = Seam.replaces(blocks, above.translation, page, band.joined.above)
+                saveSeam(above, key, language, page, band, seam.takeIf { replaces })
+            }
         }
     }
+
+    /**
+     * 把上一張圖的最下面和這一張的最上面接起來讀一次，挑出被接縫切開的字。沒有東西要接、或試過了回傳 null；
+     * 看過圖才知道接不起來的（不是同一條切出來的、讀不到那句話）也是，並且記下來不用再試。
+     */
+    private suspend fun band(
+        above: PageAbove,
+        key: String,
+        language: SourceLanguage,
+        page: PageTranslation,
+        manga: Long?,
+    ): Band? {
+        val upper = Seam.Edge.bottom(above.translation)
+        val lower = Seam.Edge.top(page)
+        val seam = Seam.key(above.key, key)
+        if (!Seam.isOpen(upper, lower) || cached(seam, manga, language) != null) return null
+        return cpu.withLock {
+            withContext(Dispatchers.Default) {
+                val started = SystemClock.elapsedRealtime()
+                val (rowsAbove, rowsBelow) = Seam.rows(upper, lower)
+                val first = above.bottom(rowsAbove)?.pixels(upper.width, rowsAbove) ?: return@withContext null
+                val second = above.top(rowsBelow)?.pixels(lower.width, rowsBelow) ?: return@withContext null
+                val joined = Seam.join(first, second)
+                // 一般漫畫相鄰的兩頁對不起來：不用讀
+                val blocks = if (Seam.continues(joined)) {
+                    val read = pageReader(language, timing = null).read(joined.pixels)
+                        .filterNot { settings.skipArtwork.value && renderer.isOnArtwork(joined.pixels, it) }
+                    // 這一帶自己的上下緣也可能切到字，那種還是不完整的
+                    val cut = CutText.find(joined.pixels, read).let { it.top + it.bottom }
+                    Seam.select(read.filterNot { it.box in cut }, upper, lower, joined.above)
+                } else {
+                    emptyList()
+                }
+                Log.i(TAG, "${blocks.size} blocks across a seam: OCR ${SystemClock.elapsedRealtime() - started} ms")
+                val band = Band(seam, joined, blocks)
+                if (blocks.isEmpty()) saveSeam(above, key, language, page, band, null)
+                band.takeIf { blocks.isNotEmpty() }
+            }
+        }
+    }
+
+    /**
+     * [result] 是接縫上翻出來的句子：畫在接起來的那一帶上，改到的地方從接縫切開，上半存給上一張圖、下半存給這一張，
+     * 各自顯示時貼上，取代那張圖自己翻的半句（見 [render]）。字後面是圖畫的只用簡單的補法。
+     * null 是沒有東西可以換（接不起來、讀不到、或換上去會漏掉一行）：照樣記下試過了，兩張圖維持原樣。
+     */
+    private fun saveSeam(
+        above: PageAbove,
+        key: String,
+        language: SourceLanguage,
+        page: PageTranslation,
+        band: Band,
+        result: PageTranslation?,
+    ) {
+        if (!isCurrent(above.key, language) || !isCurrent(key, language)) return
+        val before = band.joined.pixels
+        val strips = result?.let {
+            val drawn = renderer.render(Pixels(before.width, before.height, before.argb.copyOf()), it)
+            val after = drawn.toPixels().also { drawn.recycle() }
+            Seam.strips(before, after, band.joined.above, above.translation.height)
+        }
+
+        // 有檔案就代表那一邊被切到的半句由接縫上的取代：那一邊有半句時，就算一個點都沒改到也要留一個空的
+        fun write(file: File, patches: List<Patch>?, replaces: Boolean) {
+            if (patches == null || (patches.isEmpty() && !replaces)) file.delete() else PatchFile.write(file, patches)
+        }
+        try {
+            val upper = above.translation
+            write(stripFile(above.key, top = false), strips?.first, upper.blocks.any { it.box in upper.cutBottom })
+            write(stripFile(key, top = true), strips?.second, page.blocks.any { it.box in page.cutTop })
+            // 最後才記下試過了：中途被關掉的話下次重做
+            save(band.key, result ?: PageTranslation(before.width, before.height, emptyList()))
+        } catch (e: IOException) {
+            Log.w(TAG, "Cannot save the seam", e)
+        }
+    }
+
+    /** 這一頁靠上緣（或下緣）的接縫換上的譯文：和補好的背景一樣是幾塊圖。 */
+    private fun stripFile(key: String, top: Boolean) = File(cacheDirectory, if (top) "$key.top" else "$key.bottom")
+
+    /** 沒有換上的是 null。 */
+    private fun strip(key: String, top: Boolean): List<Patch>? = try {
+        PatchFile.read(stripFile(key, top))
+    } catch (e: IOException) {
+        Log.w(TAG, "Cannot read the seam", e)
+        null
+    }
+
+    /**
+     * 畫這一頁時用到、但後來才會有的東西（接縫上的譯文、補好的背景）現在的狀態；都沒有是 0。
+     * 畫的時候記下這個數字，之後不一樣了就是該重畫。
+     */
+    fun version(key: String): Long =
+        listOf(stripFile(key, true), stripFile(key, false), patchFile(key)).sumOf { it.lastModified() }
 
     /** 簡轉繁會把人名裡的字也換掉（里奈 → 裡奈），換回對照表寫的。 */
     private fun toTaiwan(target: String, terms: List<Term>): String {
@@ -366,8 +509,15 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     }
 
     /** 背景還沒補好時先用簡單的補法，不讓讀者等。 */
-    fun render(key: String, bitmap: Bitmap, translation: PageTranslation): Bitmap =
-        renderer.render(bitmap.toPixels(), translation, patches(key).orEmpty())
+    fun render(key: String, bitmap: Bitmap, translation: PageTranslation): Bitmap {
+        val pixels = bitmap.toPixels()
+        // 被切成兩張圖的句子接起來翻好了（見 [join]）：貼上去，這一頁自己翻的那半句就不畫
+        val top = strip(key, top = true)
+        val bottom = strip(key, top = false)
+        Seam.paste(pixels, top.orEmpty() + bottom.orEmpty())
+        val own = translation.copy(blocks = Seam.own(translation, top != null, bottom != null))
+        return renderer.render(pixels, own, patches(key).orEmpty())
+    }
 
     private fun patchFile(key: String) = File(cacheDirectory, "$key.patches")
 
@@ -617,6 +767,10 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             val source = if (language == SourceLanguage.JAPANESE) "" else "-${language.code}"
             return "$model$reader$again$part$source-v$CACHE_VERSION"
         }
+
+        /** 大小對的話取出像素。不管對不對都回收：條漫的一張圖可以有上百 MB。 */
+        private fun Bitmap.pixels(width: Int, height: Int): Pixels? =
+            (if (this.width == width && this.height == height) toPixels() else null).also { recycle() }
 
         private fun normalized(text: String) = text.filter { it.isLetterOrDigit() }.lowercase()
 

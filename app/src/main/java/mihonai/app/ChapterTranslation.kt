@@ -203,6 +203,8 @@ class ChapterTranslation private constructor(private val context: Context) {
     ): Boolean? =
         coroutineScope {
             var previous: PageTranslation? = null
+            // previous 是哪一頁的
+            var translated: ReaderPage? = null
             var complete = true
             val repairs = ArrayDeque<Job>()
 
@@ -241,9 +243,16 @@ class ChapterTranslation private constructor(private val context: Context) {
                     }
                 }
                 attempt(page) {
+                    val before = previous
+                    val above = translated
                     val translation = ReaderTranslation.translateInBackground(page, manga, previous)
                     previous = translation
+                    translated = page
                     if (translation != null) {
+                        // 條漫被切成兩張圖的字：上一頁緊鄰（中間沒有失敗的頁）才接得起來
+                        if (before != null && above != null && above === pages.getOrNull(index - 1)) {
+                            ReaderTranslation.joinInBackground(above, before, page, translation, manga)
+                        }
                         repairs += launch {
                             attempt(page) { ReaderTranslation.repairInBackground(page, manga, translation) }
                         }
