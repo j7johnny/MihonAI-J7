@@ -30,7 +30,7 @@
     <string name="mihonai_ahead">Translate %1$d pages ahead</string>
     <string name="mihonai_translated">Translated pages</string>
     <string name="mihonai_translated_summary">See how much is translated, for which manga and with which settings, and delete some or all of it. Changing settings never removes translated pages; delete the old ones here to have them translated again with the new settings.</string>
-    <string name="mihonai_translated_note">Translated pages stay: changing the translation model or text recognition, or turning “Skip text drawn on the artwork” on or off, only affects pages translated from then on. To translate pages again with the current settings, delete the old ones; they are translated again the next time you read them or translate the chapter.</string>
+    <string name="mihonai_translated_note">Translated pages stay: changing the translation model or text recognition, or turning “Leave sound effects untranslated” on or off, only affects pages translated from then on. To translate pages again with the current settings, delete the old ones; they are translated again the next time you read them or translate the chapter.</string>
     <string name="mihonai_translated_empty">Nothing has been translated yet.</string>
     <string name="mihonai_translated_all">Everything</string>
     <string name="mihonai_translated_by_setup">By the settings used</string>
@@ -39,7 +39,7 @@
     <string name="mihonai_translated_chapters">%1$d chapters</string>
     <string name="mihonai_translated_current">The current settings</string>
     <string name="mihonai_translated_ocr">Text recognition: %1$s</string>
-    <string name="mihonai_translated_plain">Artwork text left alone</string>
+    <string name="mihonai_translated_plain">Sound effects left alone</string>
     <string name="mihonai_translated_removed">A manga no longer in the library</string>
     <string name="mihonai_translated_loose">Chapter not known yet</string>
     <string name="mihonai_translated_loose_summary">Translated before this screen existed; a page moves to its chapter the next time you see it.</string>
@@ -125,8 +125,8 @@
     <string name="mihonai_header_page">Bubbles and artwork</string>
     <string name="mihonai_bubbles">Find speech bubbles with AI</string>
     <string name="mihonai_bubbles_summary">Keeps the text of different bubbles apart and fits the translation to the shape of each bubble. Adds less than a second per page. When off, text is grouped by distance.</string>
-    <string name="mihonai_skip_artwork">Skip text drawn on the artwork</string>
-    <string name="mihonai_skip_artwork_summary">Faster and easier on the battery: sound effects drawn over the picture stay as they are. Speech bubbles and narration are still translated.</string>
+    <string name="mihonai_skip_artwork">Leave sound effects untranslated</string>
+    <string name="mihonai_skip_artwork_summary">Sound effects drawn over the picture stay as they are, with nothing to translate or repair, which is faster and easier on the battery. Speech bubbles, narration and explanatory text drawn on the artwork are still translated.</string>
     <string name="mihonai_repair">Restore artwork with AI</string>
     <string name="mihonai_repair_summary">Redraws the picture behind removed sound effects. Only used for text on artwork, a few seconds per spot. When off, the area is filled with nearby colours.</string>
     <string name="mihonai_peek">Show original</string>

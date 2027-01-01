@@ -30,7 +30,7 @@
     <string name="mihonai_ahead">預先翻譯後面 %1$d 頁</string>
     <string name="mihonai_translated">已翻譯的內容</string>
     <string name="mihonai_translated_summary">看翻了多少、是哪些漫畫的、用什麼設定翻的，挑一部分或全部刪掉。改設定不會讓翻好的頁消失；想照新的設定重翻，在這裡把舊的刪掉。</string>
-    <string name="mihonai_translated_note">翻好的頁會一直留著：換翻譯模型、文字辨識，或開關「不翻畫在圖上的字」，都只影響之後翻的頁。想照現在的設定重翻，把舊的刪掉，下次閱讀或整話翻譯時就會重翻。</string>
+    <string name="mihonai_translated_note">翻好的頁會一直留著：換翻譯模型、文字辨識，或開關「不翻狀聲詞」，都只影響之後翻的頁。想照現在的設定重翻，把舊的刪掉，下次閱讀或整話翻譯時就會重翻。</string>
     <string name="mihonai_translated_empty">還沒有翻過任何一頁。</string>
     <string name="mihonai_translated_all">全部</string>
     <string name="mihonai_translated_by_setup">照翻的時候的設定</string>
@@ -39,7 +39,7 @@
     <string name="mihonai_translated_chapters">%1$d 話</string>
     <string name="mihonai_translated_current">現在的設定</string>
     <string name="mihonai_translated_ocr">文字辨識：%1$s</string>
-    <string name="mihonai_translated_plain">不翻畫在圖上的字</string>
+    <string name="mihonai_translated_plain">不翻狀聲詞</string>
     <string name="mihonai_translated_removed">已經不在書庫的漫畫</string>
     <string name="mihonai_translated_loose">還不知道是哪一話的</string>
     <string name="mihonai_translated_loose_summary">有這個畫面之前翻的；再看到那一頁就會歸到它的章節。</string>
@@ -125,8 +125,8 @@
     <string name="mihonai_header_page">對話框與背景</string>
     <string name="mihonai_bubbles">用 AI 找出對話框</string>
     <string name="mihonai_bubbles_summary">不同對話框的字不會混在一起，譯文會照對話框的形狀排。每頁多花不到一秒；關掉時改用字的距離判斷。</string>
-    <string name="mihonai_skip_artwork">不翻畫在圖上的字</string>
-    <string name="mihonai_skip_artwork_summary">更快也更省電：直接畫在圖上的狀聲詞保留原圖，不用翻譯也不用修補背景。對話框和旁白照常翻譯。</string>
+    <string name="mihonai_skip_artwork">不翻狀聲詞</string>
+    <string name="mihonai_skip_artwork_summary">直接畫在圖上的狀聲詞（ドドド、ガタッ、ざわざわ）保留原圖，不用翻譯也不用修補背景，更快也更省電。對話框、旁白，以及畫在圖上的說明文字照常翻譯。</string>
     <string name="mihonai_repair">用 AI 修補背景</string>
     <string name="mihonai_repair_summary">狀聲詞抹掉後，把後面的圖畫補回來。只用在畫面上的字，每一處多花幾秒；關掉時改用四周的顏色填滿。</string>
     <string name="mihonai_peek">看原文</string>

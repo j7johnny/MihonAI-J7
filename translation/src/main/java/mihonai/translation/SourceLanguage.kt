@@ -30,6 +30,23 @@ enum class SourceLanguage(
         }
     }
 
+    /**
+     * [text] 看起來是狀聲詞（ドドド、ガタッ、ざわざわ）而不是一句話。只用來決定畫在圖上的字要不要留著不翻，
+     * 所以寧可少認：有漢字的、長的都當成話（畫在圖上的旁白、說明要照常翻）。
+     * 韓文、英文沒有這麼好認，只看是不是沒有空格的短短一個詞。
+     */
+    fun isSoundEffect(text: String): Boolean {
+        if (this != JAPANESE) return text.none { it.isWhitespace() } && text.count { it.isLetter() } in 1..SOUND_LETTERS
+        if (text.any { it in '\u4E00'..'\u9FFF' || it in '\u3400'..'\u4DBF' }) return false
+        val kana = text.filter { it in '\u3041'..'\u3096' || it in '\u30A1'..'\u30FA' }
+        if (kana.isEmpty() || kana.length > SOUND_LETTERS) return false
+        // 全是片假名的多半是效果音
+        if (kana.all { it in '\u30A1'..'\u30FA' }) return true
+        // 平假名：同一段重複（ざわざわ、ふふふ），或很短又用促音、長音收尾（ぐっ、じーっ）
+        val ending = text.trimEnd { !it.isLetter() }.lastOrNull()
+        return REPEATED.containsMatchIn(kana) || (kana.length <= 3 && (ending == 'っ' || ending == 'ー'))
+    }
+
     /** 一塊字裡的幾行接成一句。 */
     fun join(lines: List<String>): String = lines.fold("") { joined, line ->
         val last = joined.lastOrNull()
@@ -76,6 +93,12 @@ enum class SourceLanguage(
     private fun Char.isLatin() = code < 0x250 && !isWhitespace()
 
     companion object {
+        /** 狀聲詞最多這麼多個字母（假名）；更長的當成一句話。 */
+        private const val SOUND_LETTERS = 8
+
+        /** 一兩個假名連著重複（ざわざわ、ふふふ）。 */
+        private val REPEATED = Regex("(.{1,2})\\1")
+
         /**
          * 來源（擴充套件）標示的語言 → 原文的語言。
          * 其他的（多國語言的 "all"、本機檔案的 "other"、中文…）都當作日文，和只會翻日文的時候一樣。

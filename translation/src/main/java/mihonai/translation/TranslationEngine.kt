@@ -205,6 +205,14 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         readings.evictAll()
     }
 
+    /**
+     * 「不翻狀聲詞」開著時，這一塊字留著原圖不翻：要直接畫在圖上、而且看起來是狀聲詞。
+     * 以前只看是不是畫在圖上，畫在圖上的旁白和說明也跟著被跳過。
+     */
+    private fun leavesAlone(pixels: Pixels, block: TextBlock, language: SourceLanguage) =
+        settings.skipArtwork.value && language.isSoundEffect(block.text(language)) &&
+            renderer.isOnArtwork(pixels, block)
+
     private fun rereadsVertical(language: SourceLanguage) =
         settings.rereadVertical.value && settings.ocr(language).value == ModelCatalog.mlKitOcr
 
@@ -277,7 +285,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 val started = SystemClock.elapsedRealtime()
                 val allBlocks = pageReader(language, timing).read(pixels)
                 val ocrElapsed = Timings.now() - started
-                val blocks = allBlocks.filterNot { settings.skipArtwork.value && renderer.isOnArtwork(pixels, it) }
+                val blocks = allBlocks.filterNot { leavesAlone(pixels, it, language) }
                 timing?.update {
                     width = pixels.width
                     height = pixels.height
@@ -452,7 +460,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 // 一般漫畫相鄰的兩頁對不起來：不用讀
                 val blocks = if (Seam.continues(joined)) {
                     val read = pageReader(language, timing = null).read(joined.pixels)
-                        .filterNot { settings.skipArtwork.value && renderer.isOnArtwork(joined.pixels, it) }
+                        .filterNot { leavesAlone(joined.pixels, it, language) }
                     // 這一帶自己的上下緣也可能切到字，那種還是不完整的
                     val cut = CutText.find(joined.pixels, read).let { it.top + it.bottom }
                     Seam.select(read.filterNot { it.box in cut }, upper, lower, joined.above)

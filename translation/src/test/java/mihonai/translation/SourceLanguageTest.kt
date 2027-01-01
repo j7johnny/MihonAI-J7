@@ -36,6 +36,31 @@ class SourceLanguageTest {
     }
 
     @Test
+    fun `only what looks like a sound effect is left untranslated`() {
+        val japanese = SourceLanguage.JAPANESE
+        for (sound in listOf("ドドドドド", "ガタッ", "シーン……", "ドガァァン", "ざわざわ", "ふふふ", "ぐっ", "じーっ", "ピピピピ！")) {
+            japanese.isSoundEffect(sound) shouldBe true
+        }
+        // 畫在圖上的旁白和說明是話，要照常翻（實際被跳過的例子）
+        for (speech in listOf(
+            "身分は準男爵底辺・貧乏な名ばかり貴族だ",
+            "最近上位の貴族にやりたかった司書の仕事を奪われもした……",
+            "マジで！？",
+            "おはよう",
+            "ありがとうございました",
+            "はい",
+            "……",
+            "第3話",
+        )) {
+            japanese.isSoundEffect(speech) shouldBe false
+        }
+        SourceLanguage.ENGLISH.isSoundEffect("RUMBLE") shouldBe true
+        SourceLanguage.ENGLISH.isSoundEffect("THREE YEARS AGO") shouldBe false
+        SourceLanguage.KOREAN.isSoundEffect("쿠구구구궁") shouldBe true
+        SourceLanguage.KOREAN.isSoundEffect("잠깐만 기다려") shouldBe false
+    }
+
+    @Test
     fun `japanese pages keep the cache they already have`() {
         fun setup(
             model: String,
