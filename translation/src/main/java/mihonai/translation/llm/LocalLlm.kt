@@ -15,6 +15,8 @@ data class Term(val source: String, val target: String)
 internal class LocalLlm(
     private val generator: TextGenerator,
     private val format: PromptFormat,
+    /** 行數對不回來時先加編號重翻（見 [translateBatch]）。false 是以前的做法，直接切半；只有比較兩種做法的實驗用。 */
+    private val numbersOnRetry: Boolean = true,
 ) : AutoCloseable by generator {
 
     /**
@@ -60,7 +62,10 @@ internal class LocalLlm(
         val output = generate(lines, history, terms, source, timing, retry)
         format.parse(output, lines.size)?.takeIf { it.size == lines.size }?.let { return it }
 
-        val again = if (format.numbered) {
+        val again = if (!numbersOnRetry) {
+            // 沒有編號可以對：下面會判定對不回來，直接切半
+            ""
+        } else if (format.numbered) {
             output
         } else {
             generate(
@@ -86,7 +91,11 @@ internal class LocalLlm(
         return done + translateBatch(second, after, terms, source, timing, retry = true)
     }
 
-    /** 只有一句時，輸出好幾行或長得不合理，就是把前文也翻了一次：不給前文再翻。 */
+    /**
+     * 只有一句時，輸出好幾行或長得不合理，就是把前文也翻了一次：不給前文再翻。
+     * 不給前文還是長得不合理的（很短的狀聲詞，模型有時把提示裡的指示唸一遍當成譯文）：當作翻不出來，回傳原文。
+     * 呼叫端看到譯文和原文一樣，就留著原圖不動那一塊，比畫上一句不相干的話好。
+     */
     private suspend fun translateLine(
         line: String,
         history: List<TranslatedLine>,
@@ -95,11 +104,15 @@ internal class LocalLlm(
         timing: Timings.Record?,
         retry: Boolean,
     ): String {
+        fun tooLong(lines: List<String>) = lines.sumOf { it.length } > line.length * 2 + 8
         val target = format.parse(generate(listOf(line), history, terms, source, timing, retry), 1).orEmpty()
-        val repeatsHistory = target.size > 1 || target.sumOf { it.length } > line.length * 2 + 8
-        if (history.isEmpty() || !repeatsHistory) return target.joinToString("")
-        val withoutHistory = generate(listOf(line), emptyList(), terms, source, timing, retry = true)
-        return format.parse(withoutHistory, 1)?.joinToString("").orEmpty()
+        if (target.size <= 1 && !tooLong(target)) return target.joinToString("")
+        val alone = if (history.isEmpty()) {
+            target
+        } else {
+            format.parse(generate(listOf(line), emptyList(), terms, source, timing, retry = true), 1).orEmpty()
+        }
+        return if (tooLong(alone)) line else alone.joinToString("")
     }
 
     private suspend fun generate(

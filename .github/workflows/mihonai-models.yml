@@ -13,6 +13,7 @@ on:
           - lines
           - numbering
           - numbering-real
+          - retry
           - pages
 
 permissions:
@@ -20,7 +21,7 @@ permissions:
 
 jobs:
   lines:
-    if: ${{ inputs.lab == 'lines' || inputs.lab == 'numbering' || inputs.lab == 'numbering-real' }}
+    if: ${{ inputs.lab == 'lines' || inputs.lab == 'numbering' || inputs.lab == 'numbering-real' || inputs.lab == 'retry' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

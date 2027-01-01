@@ -176,6 +176,31 @@ class PromptFormatTest {
     }
 
     @Test
+    fun `a short line answered with the instructions is left as it was`(): Unit = runBlocking {
+        val echo = "根据以上术语表的对应关系和备注，结合历史剧情和上下文，将下面的文本从日文翻译成简体中文："
+        var calls = 0
+        val generator = object : TextGenerator {
+            override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
+                calls++
+                // 很短的狀聲詞：有沒有前文，模型都把指示唸了一遍
+                return if (prompt.substringAfter("翻译成简体中文：\n").startsWith("もみ")) echo else "長一點的句子沒有問題"
+            }
+
+            override fun close() = Unit
+        }
+        val llm = LocalLlm(generator, PromptFormat.GALTRANSL)
+        val history = listOf(TranslatedLine("前", "前文"))
+
+        // 回傳原文：畫面上不動這一塊，而不是畫上那一句指示
+        llm.translate(listOf("もみ"), history) shouldBe listOf("もみ")
+        calls shouldBe 2
+        llm.translate(listOf("もみ")) shouldBe listOf("もみ")
+        calls shouldBe 3
+        // 正常的句子不受影響
+        llm.translate(listOf("ここは俺に任せて先に行け"), history) shouldBe listOf("長一點的句子沒有問題")
+    }
+
+    @Test
     fun `names in the glossary reach every model`() {
         val terms = listOf(Term("美咲", "美咲子"), Term("健太", "阿健"))
         for (format in PromptFormat.entries) {

@@ -71,7 +71,7 @@ class ModelLabTest {
     )
 
     @Test
-    @DisabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = "lines|numbering|numbering-real")
+    @DisabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = "lines|numbering|numbering-real|retry")
     fun `translates a page line by line`(): Unit = runBlocking {
         val spec = ModelCatalog.llms.single { it.id == System.getenv("MIHONAI_LAB_MODEL") }
         // 只會日翻中的模型不用試其他語言
@@ -272,6 +272,72 @@ class ModelLabTest {
         val pages = chapters.sumOf { it.pages.size }
         result.appendText("$pages 頁。現在的做法問了 ${totals[0]} 次、模型一共輸出 ${totals[1]} 個字；")
         result.appendText("一開始就加編號問了 ${totals[2]} 次、輸出 ${totals[3]} 個字。\n\n$rows")
+    }
+
+    /**
+     * 行數對不回來的頁，兩種重翻的做法各翻一次，並排寫進 result.md 給人比品質：
+     * 「編號」是 App 現在的做法（每行加編號再翻一次），「切半」是以前的做法（切成兩半各自重翻，不對再切）。
+     * 第一次就對的頁兩邊一樣，不列出來。台詞是 [LabCorpus] 全部，加上 `MIHONAI_LAB_CORPUS` 指到的檔案。
+     * `MIHONAI_LAB_LINES=retry` 才跑。
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = "retry")
+    fun `compares asking again with numbers against halving`(): Unit = runBlocking {
+        val spec = ModelCatalog.llms.single { it.id == System.getenv("MIHONAI_LAB_MODEL") }
+        val model = File(directory, spec.file.name)
+        ProcessBuilder("curl", "-sSfL", "-o", model.path, spec.file.url).inheritIO().start().waitFor() shouldBe 0
+        model.length() shouldBe spec.file.size
+
+        var calls = 0
+        var characters = 0
+        val generator = object : TextGenerator {
+            override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
+                calls++
+                return complete(model, prompt, maxTokens, format).also { characters += it.length }
+            }
+
+            override fun close() = Unit
+        }
+        val numbers = LocalLlm(generator, spec.format)
+        val halving = LocalLlm(generator, spec.format, numbersOnRetry = false)
+        val chapters = LabCorpus.chapters + System.getenv("MIHONAI_LAB_CORPUS")?.takeIf { it.isNotEmpty() }
+            ?.let { LabCorpus.read(File(it)) }.orEmpty()
+
+        val rows = StringBuilder("| 話 | 頁 | 行 | 原文 | 編號 | 切半 |\n|---|---|---|---|---|---|\n")
+        // 編號問了幾次、輸出幾個字；切半問了幾次、輸出幾個字
+        val totals = IntArray(4)
+        var pages = 0
+        var failed = 0
+        for (chapter in chapters) {
+            var history = emptyList<TranslatedLine>()
+            for ((index, page) in chapter.pages.withIndex()) {
+                pages++
+                calls = 0
+                characters = 0
+                val now = numbers.translate(page, history, chapter.terms)
+                val once = LocalLlm.batches(page, spec.format.linesTogether).size
+                if (page.size > 1 && calls > once) {
+                    failed++
+                    totals[0] += calls
+                    totals[1] += characters
+                    calls = 0
+                    characters = 0
+                    val old = halving.translate(page, history, chapter.terms)
+                    totals[2] += calls
+                    totals[3] += characters
+                    for (line in page.indices) {
+                        fun cell(text: String) = text.replace("|", "｜").replace("\n", " ")
+                        rows.append("| ${chapter.title} | ${index + 1} | ${line + 1} | ${cell(page[line])} | ")
+                        rows.append("${cell(now[line])} | ${cell(old[line])} |\n")
+                    }
+                }
+                history = page.zip(now, ::TranslatedLine)
+            }
+        }
+        val result = File(directory, "result.md")
+        result.writeText("### ${spec.name}：行數對不回來時怎麼重翻\n\n")
+        result.appendText("$pages 頁裡有 $failed 頁行數對不回來。這些頁加編號重翻一共問了 ${totals[0]} 次、輸出 ${totals[1]} 個字；")
+        result.appendText("切半問了 ${totals[2]} 次、輸出 ${totals[3]} 個字（都包含第一次沒對上的那一次）。\n\n$rows")
     }
 
     private fun complete(model: File, prompt: String, maxTokens: Int, format: PromptFormat, seed: Int = 42): String {
