@@ -12,13 +12,14 @@ on:
           - none
           - lines
           - numbering
+          - pages
 
 permissions:
   contents: read
 
 jobs:
   lines:
-    if: ${{ inputs.lab != 'none' }}
+    if: ${{ inputs.lab == 'lines' || inputs.lab == 'numbering' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -43,6 +44,31 @@ jobs:
       - name: Show the result
         if: always()
         run: cat "$RUNNER_TEMP/result.md" | tee "$GITHUB_STEP_SUMMARY"
+
+  # 拿真實漫畫的幾頁來抄台詞（LabCorpus）。《ブラックジャックによろしく》佐藤秀峰：作者開放自由二次利用，
+  # 官方的檔案在 https://densho810.com/free/ 。整卷有三百多 MB，所以在這裡轉成小圖再取回，一天後自動刪除。
+  pages:
+    if: ${{ inputs.lab == 'pages' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Get a few pages of volume 1
+        run: |
+          sudo apt-get install -y -q poppler-utils > /dev/null
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o volume.zip https://densho810.com/free/dl/001bj.zip
+          unzip -q volume.zip -d volume
+          find volume -type f | head -20
+          mkdir pages
+          pdf=$(find volume -iname '*.pdf' | head -1)
+          pdfinfo "$pdf" | head -20
+          pdftoppm -f 8 -l 47 -r 90 -gray -jpeg -jpegopt quality=70 "$pdf" pages/p
+          ls -l pages | head -50
+      - uses: actions/upload-artifact@v6
+        with:
+          name: blackjack-pages
+          path: ${{ runner.temp }}/pages
+          retention-days: 1
 
   model:
     if: ${{ inputs.lab == 'none' }}
