@@ -51,6 +51,7 @@ import mihonai.translation.HeatLimits
 import mihonai.translation.PageTranslation
 import mihonai.translation.R
 import mihonai.translation.SourceLanguage
+import mihonai.translation.llm.CloudException
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.interactor.GetChapter
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
@@ -172,6 +173,10 @@ class ChapterTranslation private constructor(private val context: Context) {
                     translateChapter(chapterId) { setup = engine.setup(it) }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: CloudException) {
+                    // 雲端連不上或被拒絕：後面每一頁都會一樣。這一話留在佇列裡，等一下再從這一頁接著做
+                    logcat(LogPriority.WARN, e) { "The cloud API failed; chapter $chapterId stays queued" }
+                    throw e
                 } catch (e: Exception) {
                     logcat(LogPriority.ERROR, e) { "Failed to translate chapter $chapterId" }
                     false
@@ -230,6 +235,9 @@ class ChapterTranslation private constructor(private val context: Context) {
             suspend fun attempt(page: ReaderPage, block: suspend () -> Unit) = try {
                 block()
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: CloudException) {
+                // 不是這一頁的問題，不要一頁一頁試下去（見 run）
                 throw e
             } catch (e: Throwable) {
                 // 包括很大的圖讓記憶體不夠：略過這一頁，其他頁繼續
@@ -308,7 +316,8 @@ class ChapterTranslation private constructor(private val context: Context) {
                 // 補背景跟不上時等一下，不要越積越多
                 while (repairs.size > MAX_REPAIRS) repairs.removeFirst().join()
                 // 越熱，做完之後休息越久；最後一頁欠的留到下一話
-                heat.worked(SystemClock.elapsedRealtime() - started)
+                // 送到雲端翻的頁，時間大多在等回應，手機沒在算：不用為它休息（太熱時照樣會停）
+                heat.worked(if (engine.usesCloud(language)) 0 else SystemClock.elapsedRealtime() - started)
             }
             repairs.joinAll()
             complete
@@ -362,17 +371,20 @@ class ChapterTranslationWorker(context: Context, parameters: WorkerParameters) :
         // 佇列裡可能有不同語言的漫畫：有任何一個語言能翻就開始，不能翻的章節會記成沒翻成功
         if (SourceLanguage.entries.none(ReaderTranslation.engine::isReady)) return Result.failure()
         setForegroundSafely()
-        withContext(Dispatchers.Default) {
+        return withContext(Dispatchers.Default) {
             val updates = translation.progress
                 .onEach { if (it != null) applicationContext.notify(NOTIFICATION, notification()) }
                 .launchIn(this)
             try {
                 translation.run()
+            } catch (_: CloudException) {
+                // 佇列還在：過一陣子再試（間隔會越拉越長）
+                return@withContext Result.retry()
             } finally {
                 updates.cancel()
             }
+            Result.success()
         }
-        return Result.success()
     }
 
     override suspend fun getForegroundInfo() = ForegroundInfo(

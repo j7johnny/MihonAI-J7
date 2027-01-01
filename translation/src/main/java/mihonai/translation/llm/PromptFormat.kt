@@ -2,6 +2,9 @@ package mihonai.translation.llm
 
 import mihonai.translation.SourceLanguage
 
+/** [PromptFormat.CLOUD] 的提示裡，系統訊息和使用者訊息之間的記號。原文裡的會先清掉。 */
+internal const val CLOUD_SPLIT = "\u0000"
+
 /**
  * 每個模型訓練時用的提示格式，以及官方建議的取樣參數（照 jp-translator 實測過的設定）。
  * 一頁的對話框一起翻（一行一個），模型看得到前後文，人稱和語氣才會一致，也比一句一句翻快。
@@ -170,6 +173,22 @@ enum class PromptFormat(
             "<|im_start|>system\n${chatSystem(history, terms, single)}<|im_end|>\n<|im_start|>user\n$text<|im_end|>\n" +
                 "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     },
+
+    /**
+     * 雲端 API（見 CloudGenerator）：對話的標記由伺服器自己加，這裡只給系統訊息和使用者訊息，中間用 [CLOUD_SPLIT] 隔開。
+     * 取樣參數只用得到 temperature。
+     */
+    CLOUD(temperature = 0.3f, topK = 0, topP = 1f, repeatPenalty = 1f, numbered = true) {
+        override fun compose(
+            text: String,
+            history: List<TranslatedLine>,
+            terms: List<Term>,
+            single: Boolean,
+            source: SourceLanguage,
+        ) =
+            // 前文是模型之前的輸出，裡面也不能有分隔的記號
+            chatSystem(history, terms, single).replace(CLOUD_SPLIT, "") + CLOUD_SPLIT + text
+    },
     ;
 
     fun supports(source: SourceLanguage): Boolean = source == SourceLanguage.JAPANESE || !japaneseOnly
@@ -190,7 +209,7 @@ enum class PromptFormat(
         source: SourceLanguage = SourceLanguage.JAPANESE,
     ): String {
         // 原文裡就算出現像特殊標記的字，也不能變成模型的指令
-        val clean = lines.map { it.replace(MARKER, "") }.map { line ->
+        val clean = lines.map { it.replace(MARKER, "").replace(CLOUD_SPLIT, "") }.map { line ->
             if (hasGlossary) line else terms.fold(line) { text, term -> source.replace(text, term.source, term.target) }
         }
         val used = terms.filter { term -> lines.any { source.has(it, term.source) } }

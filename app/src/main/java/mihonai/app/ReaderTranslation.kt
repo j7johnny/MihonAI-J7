@@ -478,7 +478,8 @@ object ReaderTranslation {
                             _status.value = Status.Translating(page.number)
                         }
                     } finally {
-                        heat.worked(SystemClock.elapsedRealtime() - started)
+                        // 送到雲端翻的頁不用為它休息（見 ChapterTranslation）
+                        heat.worked(if (engine.usesCloud(it.language)) 0 else SystemClock.elapsedRealtime() - started)
                     }
                 }
             }

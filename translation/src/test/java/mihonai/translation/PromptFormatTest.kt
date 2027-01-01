@@ -135,7 +135,8 @@ class PromptFormatTest {
     @Test
     fun `japanese prompts are the same as before other languages were added`() {
         val terms = listOf(Term("美咲", "美咲子"))
-        val prompts = PromptFormat.entries.flatMap { format ->
+        // 雲端 API 的格式是後來才加的，不在當時算的指紋裡
+        val prompts = PromptFormat.entries.filter { it != PromptFormat.CLOUD }.flatMap { format ->
             listOf(
                 format.prompt(listOf("行くぞ、美咲！", "待って"), history, terms),
                 format.prompt(listOf("行くぞ"), emptyList()),

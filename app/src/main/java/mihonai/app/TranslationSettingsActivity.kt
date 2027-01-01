@@ -9,9 +9,11 @@ import android.os.Build
 import android.os.Bundle
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,19 +21,24 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,13 +52,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
+import androidx.lifecycle.ViewModel
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.util.view.setComposeContent
@@ -66,7 +77,11 @@ import mihonai.translation.HeatMode
 import mihonai.translation.HeatSettings
 import mihonai.translation.NotEnoughMemoryException
 import mihonai.translation.R
+import mihonai.translation.SettingsDraft
 import mihonai.translation.SourceLanguage
+import mihonai.translation.llm.CloudConfig
+import mihonai.translation.llm.CloudException
+import mihonai.translation.model.LlmSpec
 import mihonai.translation.model.ModelCatalog
 import mihonai.translation.model.ModelManager
 import mihonai.translation.model.ModelSpec
@@ -82,24 +97,70 @@ import kotlin.math.roundToInt
 /** AI 翻譯的設定頁。自成一個 Activity，不依賴上游設定頁的導覽方式。 */
 class TranslationSettingsActivity : BaseActivity() {
 
+    /** 改到一半、還沒套用的設定。轉螢幕時還在，但只在記憶體裡：裡面有金鑰，不寫進系統替畫面存的狀態。 */
+    class Pending : ViewModel() {
+        var draft by mutableStateOf<SettingsDraft?>(null)
+    }
+
+    private val pending by viewModels<Pending>()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         registerSecureActivity(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val language = SourceLanguage.entries.firstOrNull { it.code == intent.getStringExtra(EXTRA_LANGUAGE) }
         setComposeContent {
+            val settings = ReaderTranslation.engine.settings
+            // 模型、供電、發熱、雲端 API 要按套用才生效：saved 是現在生效的，draft 是改到一半的
+            var saved by remember { mutableStateOf(settings.draft()) }
+            val draft = pending.draft ?: saved
+            val dirty = draft != saved
+            var leaving by remember { mutableStateOf(false) }
+
+            fun apply() {
+                // 換了模型或雲端的設定，正在顯示的頁要照新的重新處理；只改供電、發熱的話不用
+                val retranslates =
+                    draft.models != saved.models || draft.ocrs != saved.ocrs || draft.cloud != saved.cloud
+                settings.apply(draft)
+                saved = settings.draft()
+                pending.draft = null
+                if (retranslates) ReaderTranslation.onSettingsChanged()
+            }
+
+            // 還有沒套用的變更就要離開：問一聲，不要默默丟掉
+            BackHandler(enabled = dirty) { leaving = true }
             Scaffold(
+                // 打字時鍵盤不要蓋住輸入框和最下面那一條
+                modifier = Modifier.imePadding(),
                 topBar = {
                     AppBar(
                         title = stringResource(R.string.mihonai_title),
-                        navigateUp = ::finish,
+                        navigateUp = { if (dirty) leaving = true else finish() },
                         scrollBehavior = it,
                     )
                 },
+                bottomBar = { if (dirty) ApplyBar(onDiscard = { pending.draft = null }, onApply = ::apply) },
             ) { padding ->
                 Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(padding)) {
-                    TranslationSettings(language)
+                    TranslationSettings(language, draft) { pending.draft = it }
                 }
+            }
+            if (leaving) {
+                AlertDialog(
+                    onDismissRequest = { leaving = false },
+                    title = { Text(stringResource(R.string.mihonai_pending_leave)) },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                apply()
+                                finish()
+                            },
+                        ) { Text(stringResource(R.string.mihonai_apply)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = ::finish) { Text(stringResource(R.string.mihonai_discard)) }
+                    },
+                )
             }
         }
     }
@@ -107,20 +168,45 @@ class TranslationSettingsActivity : BaseActivity() {
     companion object {
         private const val EXTRA_LANGUAGE = "language"
 
-        /** [language]：一打開就列出這個語言的模型（例如從閱讀器來下載缺的模型）。 */
+        /** [language]：這個語言的模型排在最前面（例如從閱讀器來下載缺的模型）。 */
         fun newIntent(context: Context, language: SourceLanguage? = null): Intent =
             Intent(context, TranslationSettingsActivity::class.java).putExtra(EXTRA_LANGUAGE, language?.code)
     }
 }
 
+/** 畫面最下面那一條：有變更還沒套用時才出現。 */
 @Composable
-private fun TranslationSettings(language: SourceLanguage?) {
+private fun ApplyBar(onDiscard: () -> Unit, onApply: () -> Unit) {
+    Surface(tonalElevation = 3.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.mihonai_pending), modifier = Modifier.weight(1f))
+            TextButton(onClick = onDiscard) { Text(stringResource(R.string.mihonai_discard)) }
+            Button(onClick = onApply) { Text(stringResource(R.string.mihonai_apply)) }
+        }
+    }
+}
+
+/** 某一類設定的「回到預設」：按了只是改到 [draft] 上，一樣要套用才生效。 */
+@Composable
+private fun ResetButton(draft: SettingsDraft, defaults: SettingsDraft, onDraft: (SettingsDraft) -> Unit) {
+    TextButton(
+        onClick = { onDraft(defaults) },
+        enabled = draft != defaults,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    ) { Text(stringResource(R.string.mihonai_reset)) }
+}
+
+/** [draft]：要按套用才生效的那些設定現在改成什麼樣子；改了交給 [onDraft]。其他設定一按就生效。 */
+@Composable
+private fun TranslationSettings(language: SourceLanguage?, draft: SettingsDraft, onDraft: (SettingsDraft) -> Unit) {
     val engine = ReaderTranslation.engine
     val settings = engine.settings
     val enabled by settings.enabled.collectAsState()
     val sourceLanguage by settings.sourceLanguage.collectAsState()
-    // 每個語言各選各的模型：下面的兩份清單現在是哪個語言的
-    var editing by rememberSaveable { mutableStateOf(language ?: sourceLanguage ?: SourceLanguage.JAPANESE) }
     val rereadVertical by settings.rereadVertical.collectAsState()
     val useNpu by settings.useNpu.collectAsState()
     val npuPower by settings.npuPower.collectAsState()
@@ -185,7 +271,7 @@ private fun TranslationSettings(language: SourceLanguage?) {
                 "heatMode=${settings.heatMode.value.name.lowercase()} " +
                 HeatSettings.Item.entries.joinToString(" ") { "${it.name.lowercase()}=${settings.heat.value[it]}" } +
                 "\n" +
-                "npuProblem=${npuProblem ?: "-"}\n" +
+                "npuProblem=${npuProblem ?: "-"} cloudModel=${settings.cloud.value.model.ifEmpty { "-" }}\n" +
                 "pagesAhead=$pagesAhead detectBubbles=$detectBubbles " +
                 "repairBackground=$repairBackground skipArtwork=$skipArtwork"
             val report = engine.timings.report(device)
@@ -237,7 +323,8 @@ private fun TranslationSettings(language: SourceLanguage?) {
         modifier = if (hasDiagnostics) {
             Modifier.clickable {
                 val text = "${Build.MODEL} / ${engine.npu.chip} / Android ${Build.VERSION.SDK_INT} / " +
-                    "${settings.model(editing).value.id}\n$npuState\n$npuProblem\n\n${engine.npu.log}"
+                    SourceLanguage.entries.joinToString { settings.model(it).value.id } +
+                    "\n$npuState\n$npuProblem\n\n${engine.npu.log}"
                 context.getSystemService<ClipboardManager>()!!.setPrimaryClip(ClipData.newPlainText("NPU", text))
                 toast(R.string.mihonai_npu_copied)
             }
@@ -252,18 +339,19 @@ private fun TranslationSettings(language: SourceLanguage?) {
             supportingContent = {
                 Column {
                     Text(stringResource(R.string.mihonai_npu_power_summary))
-                    Choices(listOf(null) + NpuPower.entries, npuPower, { it.label }) {
-                        // 下一頁翻譯時用新的模式重新載入模型，翻好的不受影響
-                        settings.setNpuPower(it)
+                    // 套用之後，下一頁翻譯時用新的模式重新載入模型，翻好的不受影響
+                    Choices(listOf(null) + NpuPower.entries, draft.npuPower, { it.label }) {
+                        onDraft(draft.copy(npuPower = it))
                     }
                 }
             },
         )
+        ResetButton(draft, draft.defaultPower(), onDraft)
     }
 
     Header(R.string.mihonai_header_heat)
-    val heatMode by settings.heatMode.collectAsState()
-    val heat by settings.heat.collectAsState()
+    val heatMode = draft.heatMode
+    val heat = draft.heat
     // 電池溫度約一分鐘才變一次
     val battery by produceState<Float?>(null) {
         while (true) {
@@ -280,7 +368,9 @@ private fun TranslationSettings(language: SourceLanguage?) {
     // 現在的溫度已經過了哪些界線：界線調得比手機平常的溫度還低（例如邊充電）時，翻譯會一直等，要看得出來
     // 整話翻譯停下來之後，要降到「繼續」的溫度才會動：還沒降到的這一段也是停著的
     val progress by remember { ChapterTranslation.get(context) }.progress.collectAsState()
-    val cooling = progress?.cooling == true
+    // 改到一半的溫度還沒生效：這時只照數字說，不拿現在實際停著的狀態來配
+    val applied by settings.heat.collectAsState()
+    val cooling = progress?.cooling == true && heat == applied
     val warnings = battery?.let { now ->
         listOfNotNull(
             when {
@@ -302,7 +392,7 @@ private fun TranslationSettings(language: SourceLanguage?) {
                 for (warning in warnings) {
                     Text(warning, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
                 }
-                Choices(HeatMode.entries, heatMode, { it.label }) { settings.setHeatMode(it) }
+                Choices(HeatMode.entries, heatMode, { it.label }) { onDraft(draft.with(it)) }
             }
         },
     )
@@ -313,7 +403,7 @@ private fun TranslationSettings(language: SourceLanguage?) {
                 supportingContent = {
                     Slider(
                         value = heat[item],
-                        onValueChange = { settings.setHeat(item, it) },
+                        onValueChange = { onDraft(draft.with(item, it)) },
                         valueRange = item.range,
                         // 半度一格
                         steps = ((item.range.endInclusive - item.range.start) * 2).roundToInt() - 1,
@@ -334,6 +424,7 @@ private fun TranslationSettings(language: SourceLanguage?) {
             },
         )
     }
+    ResetButton(draft, draft.defaultHeat(), onDraft)
 
     Header(R.string.mihonai_header_language)
     ListItem(
@@ -347,65 +438,69 @@ private fun TranslationSettings(language: SourceLanguage?) {
                     label = { it?.label ?: R.string.mihonai_language_auto },
                 ) {
                     settings.setSourceLanguage(it)
-                    // 指定了語言，多半接著就是要選它的模型
-                    if (it != null) editing = it
                     ReaderTranslation.onSettingsChanged()
                 }
             }
         },
     )
 
-    // 每個語言各選各的模型：列出每個語言現在用的，點一個就在下面改它的
+    // 三個語言各選各的翻譯模型和文字辨識，互不影響
     Header(R.string.mihonai_header_models)
-    for (language in SourceLanguage.entries) {
-        key(language) {
-            val itsOcr by settings.ocr(language).collectAsState()
-            val itsModel by settings.model(language).collectAsState()
-            val ready = states[itsOcr.id] == ModelState.Installed && states[itsModel.id] == ModelState.Installed
-            ListItem(
-                modifier = Modifier.selectable(editing == language, role = Role.RadioButton) { editing = language },
-                leadingContent = { RadioButton(selected = editing == language, onClick = null) },
-                headlineContent = { Text(stringResource(language.label)) },
-                supportingContent = {
-                    Text(
-                        stringResource(R.string.mihonai_language_models_of, itsModel.name, itsOcr.name) +
-                            if (ready) "" else "\n" + stringResource(R.string.mihonai_language_models_missing),
-                    )
-                },
-            )
-        }
-    }
-
-    // 換語言時整段重來，不然有一瞬間會拿上一個語言選的模型去配這個語言的清單
-    key(editing) {
-        val ocr by settings.ocr(editing).collectAsState()
-        val model by settings.model(editing).collectAsState()
-
-        Header(stringResource(R.string.mihonai_header_ocr_of, stringResource(editing.label)))
-        ModelPicker(ModelCatalog.ocrs.filter { it.supports(editing) }, ocr, states, engine.models) {
-            settings.setOcr(editing, it)
-            ReaderTranslation.onSettingsChanged()
-        }
-        if (ocr == ModelCatalog.mlKitOcr) {
-            SwitchItem(
-                R.string.mihonai_reread,
-                stringResource(
-                    if (detectBubbles) R.string.mihonai_reread_summary else R.string.mihonai_reread_needs_bubbles,
-                ),
-                checked = rereadVertical && detectBubbles,
-                enabled = detectBubbles,
-            ) {
-                settings.setRereadVertical(it)
-                ReaderTranslation.onSettingsChanged()
+    Text(
+        text = stringResource(R.string.mihonai_models_summary),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    for (each in listOfNotNull(language) + SourceLanguage.entries.filter { it != language }) {
+        key(each) {
+            val name = stringResource(each.label)
+            Header(stringResource(R.string.mihonai_header_llm_of, name))
+            ModelPicker(
+                specs = ModelCatalog.translators.filter { it.supports(each) },
+                selected = draft.models.getValue(each),
+                states = states,
+                models = engine.models,
+                cloud = draft.cloud,
+            ) { onDraft(draft.with(each, it)) }
+            Header(stringResource(R.string.mihonai_header_ocr_of, name))
+            ModelPicker(
+                specs = ModelCatalog.ocrs.filter { it.supports(each) },
+                selected = draft.ocrs.getValue(each),
+                states = states,
+                models = engine.models,
+                cloud = draft.cloud,
+            ) { onDraft(draft.with(each, it)) }
+            val model = draft.models.getValue(each)
+            val translates = if (model.remote) draft.cloud.isComplete else states[model.id] == ModelState.Installed
+            if (!translates || states[draft.ocrs.getValue(each).id] != ModelState.Installed) {
+                Text(
+                    text = stringResource(R.string.mihonai_language_models_missing, name),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             }
         }
-
-        Header(stringResource(R.string.mihonai_header_llm_of, stringResource(editing.label)))
-        ModelPicker(ModelCatalog.llms.filter { it.supports(editing) }, model, states, engine.models) {
-            settings.setModel(editing, it)
+    }
+    ResetButton(draft, draft.defaultModels(), onDraft)
+    if (draft.ocrs.values.any { it == ModelCatalog.mlKitOcr }) {
+        SwitchItem(
+            R.string.mihonai_reread,
+            stringResource(
+                if (detectBubbles) R.string.mihonai_reread_summary else R.string.mihonai_reread_needs_bubbles,
+            ),
+            checked = rereadVertical && detectBubbles,
+            enabled = detectBubbles,
+        ) {
+            settings.setRereadVertical(it)
             ReaderTranslation.onSettingsChanged()
         }
     }
+
+    Header(R.string.mihonai_header_cloud)
+    CloudSettings(draft, onDraft)
+
+    HorizontalDivider()
     ListItem(
         modifier = Modifier.clickable { context.startActivity(GlossaryActivity.newIntent(context)) },
         headlineContent = { Text(stringResource(R.string.mihonai_names)) },
@@ -558,17 +653,18 @@ private fun <T : ModelSpec> ModelPicker(
     selected: T,
     states: Map<String, ModelState>,
     models: ModelManager,
+    cloud: CloudConfig,
     onSelect: (T) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val others = specs.filter { it.id != selected.id }
-    ModelItem(selected, states[selected.id], models, selected = true) { expanded = !expanded }
+    ModelItem(selected, states[selected.id], models, cloud, selected = true) { expanded = !expanded }
     // 只有一個可以選（例如韓文的文字辨識）
     if (others.isEmpty()) return
     AnimatedVisibility(expanded) {
         Column {
             for (spec in others) {
-                ModelItem(spec, states[spec.id], models, selected = false) { onSelect(spec) }
+                ModelItem(spec, states[spec.id], models, cloud, selected = false) { onSelect(spec) }
             }
         }
     }
@@ -596,19 +692,28 @@ private fun ModelItem(
     spec: ModelSpec,
     state: ModelState?,
     models: ModelManager,
+    cloud: CloudConfig,
     selected: Boolean,
     onSelect: () -> Unit,
 ) {
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
+    val remote = spec is LlmSpec && spec.remote
     ListItem(
         modifier = Modifier.clickable(onClick = onSelect),
         leadingContent = { RadioButton(selected = selected, onClick = onSelect) },
-        headlineContent = { Text(spec.name) },
+        headlineContent = { Text(if (remote) stringResource(R.string.mihonai_cloud) else spec.name) },
         supportingContent = {
             Column {
                 Text(stringResource(spec.description))
-                if (spec.files.isEmpty()) {
+                if (remote) {
+                    // 沒有檔案要下載：填好位址和模型名稱就能用
+                    if (cloud.isComplete) {
+                        Text(stringResource(R.string.mihonai_cloud_using, cloud.model.trim()))
+                    } else {
+                        Text(stringResource(R.string.mihonai_cloud_unset), color = MaterialTheme.colorScheme.error)
+                    }
+                } else if (spec.files.isEmpty()) {
                     Text(stringResource(R.string.mihonai_built_in, spec.license))
                 } else {
                     val size = Formatter.formatShortFileSize(context, spec.totalSize)
@@ -685,10 +790,82 @@ private fun SwitchItem(
 }
 
 @Composable
-internal fun failureText(error: Throwable): String = stringResource(
-    when (error) {
-        is NotEnoughMemoryException -> R.string.mihonai_no_memory
-        is NpuStuckException -> R.string.mihonai_npu_stuck
-        else -> R.string.mihonai_failed
-    },
-)
+internal fun failureText(error: Throwable): String = when (error) {
+    is NotEnoughMemoryException -> stringResource(R.string.mihonai_no_memory)
+    is NpuStuckException -> stringResource(R.string.mihonai_npu_stuck)
+    is CloudException -> stringResource(R.string.mihonai_cloud_failed, error.message.orEmpty())
+    else -> stringResource(R.string.mihonai_failed)
+}
+
+/** 雲端 API 的位址、金鑰、模型名稱，和一顆實際翻一句試試看的按鈕（用的是畫面上填的，不用先套用）。 */
+@Composable
+private fun CloudSettings(draft: SettingsDraft, onDraft: (SettingsDraft) -> Unit) {
+    val engine = ReaderTranslation.engine
+    val scope = rememberCoroutineScope()
+    val cloud = draft.cloud
+    var testing by remember { mutableStateOf(false) }
+    // 測試的結果：成功是譯文，失敗是原因。設定一改（包括回到預設、放棄變更）就不算數了
+    var result by remember(cloud) { mutableStateOf<Result<String>?>(null) }
+
+    @Composable
+    fun Field(label: Int, value: String, secret: Boolean = false, onChange: (String) -> Unit) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            label = { Text(stringResource(label)) },
+            singleLine = true,
+            visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
+                keyboardType = if (secret) KeyboardType.Password else KeyboardType.Uri,
+            ),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+    }
+
+    Text(
+        text = stringResource(R.string.mihonai_cloud_summary),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    Field(R.string.mihonai_cloud_url, cloud.url) { onDraft(draft.copy(cloud = cloud.copy(url = it))) }
+    if (cloud.isPlain) {
+        Text(
+            text = stringResource(R.string.mihonai_cloud_plain),
+            modifier = Modifier.padding(horizontal = 16.dp),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    Field(R.string.mihonai_cloud_key, cloud.key, secret = true) { onDraft(draft.copy(cloud = cloud.copy(key = it))) }
+    Field(R.string.mihonai_cloud_model, cloud.model) { onDraft(draft.copy(cloud = cloud.copy(model = it))) }
+    Row(modifier = Modifier.padding(horizontal = 4.dp)) {
+        TextButton(
+            enabled = cloud.isComplete && !testing,
+            onClick = {
+                testing = true
+                result = null
+                scope.launch {
+                    result = try {
+                        Result.success(engine.testCloud(cloud))
+                    } catch (e: IOException) {
+                        Result.failure(e)
+                    }
+                    testing = false
+                }
+            },
+        ) { Text(stringResource(if (testing) R.string.mihonai_cloud_testing else R.string.mihonai_cloud_test)) }
+        ResetButton(draft, draft.defaultCloud(), onDraft)
+    }
+    result?.let { tested ->
+        Text(
+            text = tested.fold(
+                { stringResource(R.string.mihonai_cloud_ok, it) },
+                { stringResource(R.string.mihonai_cloud_failed, it.message.orEmpty()) },
+            ),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            color = if (tested.isSuccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}

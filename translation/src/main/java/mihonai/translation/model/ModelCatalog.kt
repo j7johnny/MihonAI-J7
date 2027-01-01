@@ -51,14 +51,16 @@ data class LlmSpec(
     val format: PromptFormat,
     /** 手機的總記憶體至少要這麼多才載入，避免系統直接把 App 關掉。 */
     val minimumRam: Long,
+    /** 不在手機上跑、沒有檔案要下載的（雲端 API）。這時 [file] 是空的，不能拿來用。 */
+    val remote: Boolean = false,
 ) : ModelSpec {
-    override val files get() = listOf(file)
+    override val files get() = if (remote) emptyList() else listOf(file)
     override fun supports(language: SourceLanguage) = format.supports(language)
 }
 
 /**
  * 可以下載的模型：jp-translator 裡所有和「看圖翻譯」有關、而且能完全在地端執行的都在這裡。
- * 沒有放的：語音辨識（用不到）和雲端服務。
+ * 沒有放的：語音辨識（用不到）。雲端服務只有一個 [cloud]，連到哪裡由使用者自己填。
  */
 object ModelCatalog {
 
@@ -427,6 +429,24 @@ object ModelCatalog {
         sakura,
         sakuraNpu,
     )
+
+    /**
+     * 雲端 API：把讀到的文字送到使用者自己設定的伺服器翻（見 CloudGenerator）。不用下載、不佔記憶體，
+     * 但文字會離開手機，所以不是預設，要使用者自己選、自己填位址和金鑰。
+     */
+    val cloud = LlmSpec(
+        id = "cloud",
+        name = "Cloud API",
+        license = "",
+        description = R.string.mihonai_model_cloud,
+        file = ModelFile("", "", 0, ""),
+        format = PromptFormat.CLOUD,
+        minimumRam = 0,
+        remote = true,
+    )
+
+    /** 可以選來翻譯的：手機上跑的 [llms]，加上 [cloud]。 */
+    val translators = llms + cloud
     val all: List<ModelSpec> = ocrs + llms
 
     /** [id] 沒有這個模型、或它不會 [language] 時，用那個語言的預設。 */
@@ -438,8 +458,13 @@ object ModelCatalog {
         }
 
     fun llm(id: String, language: SourceLanguage = SourceLanguage.JAPANESE): LlmSpec =
-        llms.firstOrNull { it.id == id && it.supports(language) }
-            ?: if (language == SourceLanguage.JAPANESE) galTransl else hyMt3
+        translators.firstOrNull { it.id == id && it.supports(language) } ?: defaultLlm(language)
+
+    /** 還沒選過時，[language] 用哪個翻譯模型。 */
+    fun defaultLlm(language: SourceLanguage): LlmSpec = if (language == SourceLanguage.JAPANESE) galTransl else hyMt3
+
+    /** 還沒選過時，[language] 用哪個文字辨識。英文用日文那一個：它也讀得懂英文，不用多下載一個。 */
+    fun defaultOcr(language: SourceLanguage): OcrSpec = ocr(null, language, mangaOcr)
 
     /**
      * [language] 用哪個文字辨識。[id]：使用者替這個語言選的；還沒選過（null）就跟著日文選的 [japanese]，

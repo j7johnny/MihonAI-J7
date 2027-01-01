@@ -4,10 +4,59 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import mihonai.translation.llm.CloudConfig
 import mihonai.translation.model.LlmSpec
 import mihonai.translation.model.ModelCatalog
 import mihonai.translation.model.OcrSpec
 import mihonai.translation.npu.NpuPower
+
+/**
+ * 設定頁上改到一半、還沒套用的那些設定：換模型、換供電、調溫度都會讓正在做的工作重來或停下來，
+ * 所以先改在這上面，按了套用才一起生效（見 [TranslationSettings.draft]、[TranslationSettings.apply]）。
+ */
+data class SettingsDraft(
+    /** 每個語言各選各的翻譯模型和文字辨識。 */
+    val models: Map<SourceLanguage, LlmSpec>,
+    val ocrs: Map<SourceLanguage, OcrSpec>,
+    /** NPU 的供電模式；null 是自動。 */
+    val npuPower: NpuPower?,
+    val heatMode: HeatMode,
+    /** [heatMode] 是自訂時用的那一組；還沒自己調過是 null。 */
+    val customHeat: HeatSettings?,
+    val cloud: CloudConfig,
+) {
+    /** 套用之後生效的各個溫度。 */
+    val heat: HeatSettings
+        get() = when (heatMode) {
+            HeatMode.STANDARD -> HeatSettings.STANDARD
+            HeatMode.RELAXED -> HeatSettings.RELAXED
+            HeatMode.CUSTOM -> customHeat ?: HeatSettings.STANDARD
+        }
+
+    /** 換一個語言的翻譯模型或文字辨識。 */
+    fun with(language: SourceLanguage, model: LlmSpec) = copy(models = models + (language to model))
+
+    fun with(language: SourceLanguage, ocr: OcrSpec) = copy(ocrs = ocrs + (language to ocr))
+
+    /** 調自訂的一個溫度（見 [HeatSettings.with]）。 */
+    fun with(item: HeatSettings.Item, value: Float) = copy(customHeat = (customHeat ?: heat).with(item, value))
+
+    /** 第一次選自訂：從原本用的那一組數字開始調。調過之後換來換去，自己調的那一組都還在。 */
+    fun with(mode: HeatMode) =
+        copy(heatMode = mode, customHeat = customHeat ?: heat.takeIf { mode == HeatMode.CUSTOM })
+
+    // 回到預設：只換掉那一類，其他改到一半的留著
+    fun defaultModels() = copy(
+        models = SourceLanguage.entries.associateWith(ModelCatalog::defaultLlm),
+        ocrs = SourceLanguage.entries.associateWith(ModelCatalog::defaultOcr),
+    )
+
+    fun defaultPower() = copy(npuPower = null)
+
+    fun defaultHeat() = copy(heatMode = HeatMode.STANDARD, customHeat = null)
+
+    fun defaultCloud() = copy(cloud = CloudConfig())
+}
 
 /** 翻譯功能自己的設定，和 Mihon 的設定分開存放。 */
 class TranslationSettings(context: Context) {
@@ -29,7 +78,7 @@ class TranslationSettings(context: Context) {
     /** 一部漫畫的原文語言。[source]：它的來源標示的語言代碼。 */
     fun language(source: String?): SourceLanguage = _sourceLanguage.value ?: SourceLanguage.of(source)
 
-    // 每個語言各選各的模型。日文沿用原本的設定；其他語言另外存，還沒選過時跟著日文選的（見 ModelCatalog.llm）
+    // 每個語言各選各的模型，互不影響。日文沿用原本的設定，其他語言另外存
     private val models = SourceLanguage.entries.associateWith { MutableStateFlow(storedModel(it)) }
     private val ocrs = SourceLanguage.entries.associateWith { MutableStateFlow(storedOcr(it)) }
 
@@ -44,6 +93,19 @@ class TranslationSettings(context: Context) {
         language,
         ModelCatalog.ocr(preferences.getString(KEY_OCR, null).orEmpty()),
     )
+
+    init {
+        // 以前其他語言還沒選過時是跟著日文選的。現在各自獨立：把目前實際在用的記下來，之後改日文的不會連帶換掉它們
+        val unset = SourceLanguage.entries.flatMap { language ->
+            listOf(
+                key(KEY_MODEL, language) to storedModel(language).id,
+                key(KEY_OCR, language) to storedOcr(language).id,
+            )
+        }.filterNot { (key, _) -> preferences.contains(key) }
+        if (unset.isNotEmpty()) {
+            preferences.edit().apply { unset.forEach { (key, id) -> putString(key, id) } }.apply()
+        }
+    }
 
     fun model(language: SourceLanguage): StateFlow<LlmSpec> = models.getValue(language)
 
@@ -84,6 +146,18 @@ class TranslationSettings(context: Context) {
         HeatMode.RELAXED -> HeatSettings.RELAXED
         HeatMode.CUSTOM -> customHeat ?: HeatSettings.STANDARD
     }
+
+    private val _cloud = MutableStateFlow(
+        CloudConfig(
+            url = preferences.getString(KEY_CLOUD_URL, null).orEmpty(),
+            // 沒存過就不去碰 Keystore
+            key = preferences.getString(KEY_CLOUD_KEY, null)?.let(Secret::open).orEmpty(),
+            model = preferences.getString(KEY_CLOUD_MODEL, null).orEmpty(),
+        ),
+    )
+
+    /** 雲端 API 的位址、金鑰和模型名稱；選了 [ModelCatalog.cloud] 當翻譯模型時才會用到。 */
+    val cloud: StateFlow<CloudConfig> = _cloud.asStateFlow()
 
     private val _detectBubbles = MutableStateFlow(preferences.getBoolean(KEY_BUBBLES, true))
 
@@ -130,15 +204,43 @@ class TranslationSettings(context: Context) {
         preferences.edit().putString(KEY_LANGUAGE, value?.code).apply()
     }
 
-    fun setModel(language: SourceLanguage, value: LlmSpec) {
-        preferences.edit().putString(key(KEY_MODEL, language), value.id).apply()
-        // 改的是日文時，還沒選過的語言也跟著換
-        models.forEach { (each, model) -> model.value = storedModel(each) }
-    }
+    /** 現在生效的設定裡，要按套用才改的那些。 */
+    fun draft() = SettingsDraft(
+        models = models.mapValues { it.value.value },
+        ocrs = ocrs.mapValues { it.value.value },
+        npuPower = _npuPower.value,
+        heatMode = _heatMode.value,
+        customHeat = customHeat,
+        cloud = _cloud.value,
+    )
 
-    fun setOcr(language: SourceLanguage, value: OcrSpec) {
-        preferences.edit().putString(key(KEY_OCR, language), value.id).apply()
-        ocrs.forEach { (each, ocr) -> ocr.value = storedOcr(each) }
+    /** 把 [draft] 整份存起來並生效。金鑰加密後才存；加密不了的話只留在記憶體裡，下次開 App 要重新輸入。 */
+    fun apply(draft: SettingsDraft) {
+        val cloud = draft.cloud.copy(
+            url = draft.cloud.url.trim(),
+            key = draft.cloud.key.trim(),
+            model = draft.cloud.model.trim(),
+        )
+        val edit = preferences.edit()
+        for (language in SourceLanguage.entries) {
+            edit.putString(key(KEY_MODEL, language), draft.models.getValue(language).id)
+            edit.putString(key(KEY_OCR, language), draft.ocrs.getValue(language).id)
+        }
+        edit.putString(KEY_NPU_POWER, draft.npuPower?.mode)
+        edit.putString(KEY_HEAT_MODE, draft.heatMode.name).putString(KEY_HEAT_CUSTOM, draft.customHeat?.encode())
+        edit.putString(KEY_CLOUD_URL, cloud.url).putString(KEY_CLOUD_MODEL, cloud.model)
+        if (cloud.key != _cloud.value.key || !preferences.contains(KEY_CLOUD_KEY)) {
+            edit.putString(KEY_CLOUD_KEY, cloud.key.takeIf { it.isNotEmpty() }?.let(Secret::seal))
+        }
+        edit.apply()
+        // 雲端的設定先換：選了雲端 API 的語言一換過去就要拿到新的位址
+        _cloud.value = cloud
+        models.forEach { (language, model) -> model.value = storedModel(language) }
+        ocrs.forEach { (language, ocr) -> ocr.value = storedOcr(language) }
+        _npuPower.value = draft.npuPower
+        customHeat = draft.customHeat?.tidy()
+        _heatMode.value = draft.heatMode
+        _heat.value = heat(draft.heatMode)
     }
 
     /**
@@ -160,27 +262,6 @@ class TranslationSettings(context: Context) {
     fun setUseNpu(value: Boolean) {
         _useNpu.value = value
         preferences.edit().putBoolean(KEY_NPU, value).apply()
-    }
-
-    fun setNpuPower(value: NpuPower?) {
-        _npuPower.value = value
-        preferences.edit().putString(KEY_NPU_POWER, value?.mode).apply()
-    }
-
-    fun setHeatMode(value: HeatMode) {
-        // 第一次選自訂：從現在用的那一組開始調
-        if (value == HeatMode.CUSTOM && customHeat == null) customHeat = _heat.value
-        _heatMode.value = value
-        _heat.value = heat(value)
-        preferences.edit().putString(KEY_HEAT_MODE, value.name).putString(KEY_HEAT_CUSTOM, customHeat?.encode()).apply()
-    }
-
-    /** 自訂時把 [item] 調成 [value]；太靠近的鄰居會一起被推開（見 [HeatSettings.with]）。 */
-    fun setHeat(item: HeatSettings.Item, value: Float) {
-        val changed = (customHeat ?: _heat.value).with(item, value)
-        customHeat = changed
-        if (_heatMode.value == HeatMode.CUSTOM) _heat.value = changed
-        preferences.edit().putString(KEY_HEAT_CUSTOM, changed.encode()).apply()
     }
 
     fun setDetectBubbles(value: Boolean) {
@@ -232,6 +313,9 @@ class TranslationSettings(context: Context) {
         const val KEY_NPU_POWER = "npu_power"
         const val KEY_HEAT_MODE = "heat_mode"
         const val KEY_HEAT_CUSTOM = "heat_custom"
+        const val KEY_CLOUD_URL = "cloud_url"
+        const val KEY_CLOUD_KEY = "cloud_key"
+        const val KEY_CLOUD_MODEL = "cloud_model"
         const val KEY_BUBBLES = "detect_bubbles"
         const val KEY_SKIP_ARTWORK = "skip_artwork"
         const val KEY_REPAIR = "repair_background"

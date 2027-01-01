@@ -15,8 +15,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import mihonai.translation.llm.CloudConfig
+import mihonai.translation.llm.CloudException
+import mihonai.translation.llm.CloudGenerator
 import mihonai.translation.llm.CpuGenerator
 import mihonai.translation.llm.LocalLlm
+import mihonai.translation.llm.PromptFormat
 import mihonai.translation.llm.Term
 import mihonai.translation.llm.TranslatedLine
 import mihonai.translation.model.LlmSpec
@@ -139,7 +143,19 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     /** [language] 用的文字辨識和翻譯模型都裝好了。每個語言各選各的模型（見 [TranslationSettings.model]）。 */
     fun isReady(language: SourceLanguage): Boolean = isSupported &&
-        models.isInstalled(settings.ocr(language).value) && models.isInstalled(settings.model(language).value)
+        models.isInstalled(settings.ocr(language).value) && isReady(settings.model(language).value)
+
+    /** 翻譯模型下載好了；雲端 API 則是位址和模型名稱填好了。 */
+    fun isReady(model: LlmSpec): Boolean =
+        if (model.remote) settings.cloud.value.isComplete else models.isInstalled(model)
+
+    /** [language] 是送到雲端翻的：手機上只做文字辨識和補背景，翻譯本身不會讓手機變熱。 */
+    fun usesCloud(language: SourceLanguage): Boolean = settings.model(language).value.remote
+
+    /** 用 [config] 實際翻一句，確認位址、金鑰、模型名稱都對。回傳譯文；不行會丟出 CloudException。 */
+    suspend fun testCloud(config: CloudConfig): String =
+        LocalLlm(CloudGenerator(config), PromptFormat.CLOUD).translate(listOf("こんにちは")).single()
+            .ifBlank { throw CloudException("The server answered with nothing") }
 
     /**
      * 圖片內容＋模型決定快取的鑰匙：同一張圖不管從哪個來源、哪個章節打開都不用重翻。
@@ -175,7 +191,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     }
 
     private fun setups(language: SourceLanguage, accepts: (LlmSpec) -> Boolean): List<String> =
-        (listOf(settings.model(language).value) + ModelCatalog.llms).distinctBy { it.id }.filter(accepts).map {
+        (listOf(settings.model(language).value) + ModelCatalog.translators).distinctBy { it.id }.filter(accepts).map {
             setup(it.id, settings.ocr(language).value, rereadsVertical(language), settings.skipArtwork.value, language)
         }
 
@@ -216,7 +232,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         manga?.let { glossaries.get(it).value.matching(sources, language) }.orEmpty()
 
     /** 翻譯時處理器有空，可以先讀後面幾頁（見 [read]）。 */
-    fun canReadAhead(language: SourceLanguage): Boolean = wantsNpu(settings.model(language).value, language)
+    fun canReadAhead(language: SourceLanguage): Boolean =
+        settings.model(language).value.let { it.remote || wantsNpu(it, language) }
 
     /**
      * 先把一頁的字讀好，之後 [translate] 就不用等。[language] 要和算 [key] 時用的一樣。
@@ -538,7 +555,13 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             // 在 NPU 上出錯、改用 CPU 重翻時，留著 NPU 那一次的供電模式
             val power = llm?.power?.mode
             timing?.update {
-                backend = if (onNpu) "npu" else "cpu"
+                backend = if (onNpu) {
+                    "npu"
+                } else if (spec.remote) {
+                    "cloud"
+                } else {
+                    "cpu"
+                }
                 if (power != null) this.power = power
             }
             try {
@@ -552,13 +575,16 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                         "npu+cpu"
                     } else if (onNpu) {
                         "npu"
+                    } else if (spec.remote) {
+                        "cloud"
                     } else {
                         "cpu"
                     }
                 }
             }
         }
-        if (onNpu) return run()
+        // 在 NPU 上或送到雲端翻的時候處理器是空的：不佔著它，文字辨識和補背景可以同時做
+        if (onNpu || spec.remote) return run()
         return cpu.withLlmTiming(timing) { run() }
     }
 
@@ -687,7 +713,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     )
 
     private fun wantsNpu(spec: LlmSpec, language: SourceLanguage) =
-        settings.useNpu.value && npu.isUsable && spec.id !in npuRejected && NpuPlan.supportsFormat(spec.file.name) &&
+        !spec.remote && settings.useNpu.value && npu.isUsable && spec.id !in npuRejected &&
+            NpuPlan.supportsFormat(spec.file.name) &&
             // NPU 給了日文的文字辨識時，其他語言的翻譯不去搶，用 CPU
             (language == SourceLanguage.JAPANESE || !ocrOwnsNpu)
 
@@ -722,6 +749,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     }
 
     private fun llm(spec: LlmSpec, language: SourceLanguage, timing: Timings.Record?): LocalLlm {
+        if (spec.remote) return cloudLlm(spec)
         val onNpu = usesNpu(spec, language)
         if (!onNpu && wantsNpu(spec, language)) npu.report(context.getString(R.string.mihonai_npu_taken))
         val loaded = llm?.takeIf { it.id == spec.id && it.onNpu == onNpu }
@@ -737,6 +765,17 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             return loadLlm(spec, power, before)
         } finally {
             timing?.update { llmLoadMs += Timings.now() - started }
+        }
+    }
+
+    /** 雲端 API 不用載入；設定改了就換一個。手機上原本載入的模型先放掉，記憶體留給文字辨識和補背景。 */
+    private fun cloudLlm(spec: LlmSpec): LocalLlm {
+        val config = settings.cloud.value
+        llm?.takeIf { it.cloud == config }?.let { return it.llm }
+        unloadLlm()
+        return LocalLlm(CloudGenerator(config), spec.format).also {
+            llm =
+                LoadedLlm(spec.id, spec.name, null, it, config)
         }
     }
 
@@ -813,8 +852,14 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     private fun cacheFile(key: String) = File(cacheDirectory, "$key.json")
 
-    /** [power]：在 NPU 上的話是載入時用的供電模式；null 是在 CPU 上。 */
-    private class LoadedLlm(val id: String, val name: String, val power: NpuPower?, val llm: LocalLlm) {
+    /** [power]：在 NPU 上的話是載入時用的供電模式；null 是在 CPU 上。[cloud]：是雲端 API 的話，當時的設定。 */
+    private class LoadedLlm(
+        val id: String,
+        val name: String,
+        val power: NpuPower?,
+        val llm: LocalLlm,
+        val cloud: CloudConfig? = null,
+    ) {
         val onNpu get() = power != null
     }
 
