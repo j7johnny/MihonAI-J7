@@ -71,12 +71,17 @@ class PromptFormatTest {
     }
 
     @Test
-    fun `a merged answer falls back to one bubble at a time`(): Unit = runBlocking {
-        val prompts = ArrayList<String>()
+    fun `lines that come back merged are asked again with numbers`(): Unit = runBlocking {
+        val asked = ArrayList<List<String>>()
         val generator = object : TextGenerator {
             override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
-                prompts += prompt
-                return if (prompts.size == 1) "全部合成一行" else "第 ${prompts.size - 1} 句"
+                val lines = prompt.substringAfter("翻译成简体中文：\n").substringBefore("<|im_end|>").lines()
+                asked += lines
+                return when {
+                    // 沒有編號時，「二」「三」在一起就會被合併
+                    "二" in lines && "三" in lines -> "一譯\n二三譯"
+                    else -> lines.joinToString("\n") { "${it}譯" }
+                }
             }
 
             override fun close() = Unit
@@ -84,23 +89,48 @@ class PromptFormatTest {
 
         val timings = Timings(log = {})
         val page = timings.record()
-        LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("一", "二"), timing = page) shouldBe
-            listOf("第 1 句", "第 2 句")
-        prompts.size shouldBe 3
+        LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("一", "二", "三"), timing = page) shouldBe
+            listOf("一譯", "二譯", "三譯")
+        // 第一次照原樣，對不回來才加編號；一共兩次，不用切半
+        asked shouldContainExactly listOf(listOf("一", "二", "三"), listOf("1. 一", "2. 二", "3. 三"))
         page.publish()
-        timings.snapshot().single().requests shouldBe 3
-        timings.snapshot().single().retries shouldBe 2
+        timings.snapshot().single().requests shouldBe 2
+        timings.snapshot().single().retries shouldBe 1
     }
 
     @Test
-    fun `a page is halved until the lines match and earlier lines are not repeated`(): Unit = runBlocking {
+    fun `a line still missing with numbers is translated on its own`(): Unit = runBlocking {
         val asked = ArrayList<List<String>>()
         val generator = object : TextGenerator {
             override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
                 val lines = prompt.substringAfter("翻译成简体中文：\n").substringBefore("<|im_end|>").lines()
                 asked += lines
+                return when (lines.size) {
+                    1 -> "${lines.single()}譯"
+                    // 不管有沒有編號都漏掉最後一句
+                    else -> lines.dropLast(1).joinToString("\n") { "${it}譯" }
+                }
+            }
+
+            override fun close() = Unit
+        }
+
+        LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("一", "二", "三", "四")) shouldBe
+            listOf("一譯", "二譯", "三譯", "四譯")
+        asked.map { it.size } shouldContainExactly listOf(4, 4, 1)
+        asked.last() shouldBe listOf("四")
+    }
+
+    @Test
+    fun `a model that ignores the numbers is halved until the lines match`(): Unit = runBlocking {
+        val asked = ArrayList<List<String>>()
+        val generator = object : TextGenerator {
+            override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
+                val lines = prompt.substringAfter("翻译成简体中文：\n").substringBefore("<|im_end|>").lines()
+                    .map { it.substringAfter(". ") }
+                asked += lines
                 return when {
-                    // 「二」「三」在一起就會被合併
+                    // 「二」「三」在一起就會被合併，而且不照編號回
                     "二" in lines && "三" in lines -> lines.drop(1).joinToString("\n") { "${it}譯" }
                     // 單獨一句又有前文時，連前文一起翻出來
                     lines == listOf("三") && "历史翻译" in prompt -> "一譯\n二譯\n三譯"
@@ -115,10 +145,34 @@ class PromptFormatTest {
         val page = timings.record()
         LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("一", "二", "三"), timing = page) shouldBe
             listOf("一譯", "二譯", "三譯")
-        asked shouldContainExactly listOf(listOf("一", "二", "三"), listOf("一", "二"), listOf("三"), listOf("三"))
+        // 原樣、加編號都不行，才切成兩半；前面翻好的不會重翻
+        asked shouldContainExactly listOf(
+            listOf("一", "二", "三"),
+            listOf("一", "二", "三"),
+            listOf("一", "二"),
+            listOf("三"),
+            listOf("三"),
+        )
         page.publish()
-        timings.snapshot().single().requests shouldBe 4
-        timings.snapshot().single().retries shouldBe 3
+        timings.snapshot().single().requests shouldBe 5
+        timings.snapshot().single().retries shouldBe 4
+    }
+
+    @Test
+    fun `a numbered format fills the gaps without asking for the whole page again`(): Unit = runBlocking {
+        var calls = 0
+        val generator = object : TextGenerator {
+            override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
+                calls++
+                return if (calls == 1) "1. 甲\n2. 乙\n4. 丁" else "丙"
+            }
+
+            override fun close() = Unit
+        }
+
+        LocalLlm(generator, PromptFormat.QWEN).translate(listOf("一", "二", "三", "四")) shouldBe
+            listOf("甲", "乙", "丙", "丁")
+        calls shouldBe 2
     }
 
     @Test

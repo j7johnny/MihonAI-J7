@@ -145,12 +145,13 @@ class ModelLabTest {
     )
 
     /**
-     * 行數對不回來有多常發生、是多了還是少了，以及加上編號能不能對回來。只量，不判定對錯；結果寫進 result.md。
-     * `MIHONAI_LAB_LINES` 有設才跑。
+     * 行數對不回來時要多問模型幾次（見 LocalLlm.translateBatch）：用容易出錯的頁實際翻，記下每一頁問了幾次、翻成什麼。
+     * 只量，不判定對錯；結果寫進 result.md。`MIHONAI_LAB_LINES` 有設才跑。
+     * 2027-01 用 GalTransl v4 4B 量到：照原樣 16 次裡 5 次行數不對（都是少了），每行加編號 16 次都對得回來。
      */
     @Test
     @EnabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = ".+")
-    fun `measures how often the number of lines comes back wrong`() {
+    fun `measures how many requests a tricky page takes`(): Unit = runBlocking {
         val spec = ModelCatalog.llms.single { it.id == System.getenv("MIHONAI_LAB_MODEL") }
         val model = File(directory, spec.file.name)
         ProcessBuilder("curl", "-sSfL", "-o", model.path, spec.file.url).inheritIO().start().waitFor() shouldBe 0
@@ -162,33 +163,32 @@ class ModelLabTest {
             TranslatedLine("いいね！", "好啊！"),
         )
         val result = File(directory, "result.md")
-        result.writeText("### ${spec.name}：行數\n\n| 頁 | 種子 | 行數 | 原樣回來 | 加編號回來 | 加編號對得回 |\n|---|---|---|---|---|---|\n")
+        result.writeText("### ${spec.name}：每頁問幾次\n\n| 頁 | 種子 | 行數 | 問了幾次 |\n|---|---|---|---|\n")
         val details = StringBuilder()
-        var plainRight = 0
-        var numberedRight = 0
+        var total = 0
         var runs = 0
         for ((index, page) in tricky.withIndex()) {
             for (seed in 1..2) {
-                val tokens = SourceLanguage.JAPANESE.maxTokens(page)
-                val plain = complete(model, spec.format.prompt(page, history), tokens, spec.format, seed)
-                val plainLines = plain.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                val numbered =
-                    complete(model, spec.format.prompt(page, history, numbers = true), tokens, spec.format, seed)
-                val numberedLines = numbered.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                val parsed = spec.format.parse(numbered, page.size, numbers = true)
+                var calls = 0
+                val generator = object : TextGenerator {
+                    override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
+                        calls++
+                        return complete(model, prompt, maxTokens, format, seed)
+                    }
+
+                    override fun close() = Unit
+                }
+                val lines = LocalLlm(generator, spec.format).translate(page, history)
                 runs++
-                if (plainLines.size == page.size) plainRight++
-                if (parsed != null) numberedRight++
-                result.appendText(
-                    "| ${index + 1} | $seed | ${page.size} | ${plainLines.size} | ${numberedLines.size} | ${parsed != null} |\n",
-                )
-                if (plainLines.size != page.size || parsed == null) {
-                    details.append("\n#### 第 ${index + 1} 頁、種子 $seed\n\n原文：\n\n```\n${page.joinToString("\n")}\n```\n")
-                    details.append("\n原樣：\n\n```\n$plain\n```\n\n加編號：\n\n```\n$numbered\n```\n")
+                total += calls
+                result.appendText("| ${index + 1} | $seed | ${page.size} | $calls |\n")
+                if (calls > 1) {
+                    details.append("\n#### 第 ${index + 1} 頁、種子 $seed（$calls 次）\n\n| 原文 | 譯文 |\n|---|---|\n")
+                    page.zip(lines).forEach { (source, target) -> details.append("| $source | $target |\n") }
                 }
             }
         }
-        result.appendText("\n$runs 次裡，原樣對得回 $plainRight 次，加編號對得回 $numberedRight 次\n$details")
+        result.appendText("\n$runs 頁一共問了 $total 次（每頁一次就是 $runs 次）\n$details")
     }
 
     private fun complete(model: File, prompt: String, maxTokens: Int, format: PromptFormat, seed: Int = 42): String {

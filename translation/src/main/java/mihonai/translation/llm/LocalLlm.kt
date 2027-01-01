@@ -39,8 +39,14 @@ internal class LocalLlm(
     }
 
     /**
-     * 模型偶爾會把兩句合併，行數就對不回原本的對話框：切成兩半各自重翻。
-     * 不直接改成一句一句：句子太短時，模型常把前文當成要翻的內容（見 [translateLine]），也沒有上下文可以參考。
+     * 模型偶爾會把兩句合併、或漏掉最後一句，行數就對不回原本的對話框。用 GalTransl 實測，漫畫的台詞大約三成的頁會這樣
+     * （一句話拆在好幾個對話框時最常發生），每行加上編號就全部對得回來。所以：
+     *  1. 第一次照這個模型平常的格式翻。行數對的（大多數）到此為止，譯文和以前一樣。
+     *  2. 對不回來：每行加上編號再翻一次，照編號對回去；本來就有編號的格式直接用第一次的輸出。
+     *     只有少數幾句沒有編號時，那幾句各自單獨翻。
+     *  3. 加了編號還是有一半以上對不回來（這個模型不理編號）：才像以前那樣切成兩半各自重翻。
+     * 以前是直接切半，一批 8 句最壞要 15 次請求。不直接改成一句一句：句子太短時，模型常把前文當成要翻的內容
+     * （見 [translateLine]），也沒有上下文可以參考。
      */
     private suspend fun translateBatch(
         lines: List<String>,
@@ -51,8 +57,29 @@ internal class LocalLlm(
         retry: Boolean,
     ): List<String> {
         if (lines.size == 1) return listOf(translateLine(lines.single(), history, terms, source, timing, retry))
-        val together = format.parse(generate(lines, history, terms, source, timing, retry), lines.size)
-        if (together?.size == lines.size) return together
+        val output = generate(lines, history, terms, source, timing, retry)
+        format.parse(output, lines.size)?.takeIf { it.size == lines.size }?.let { return it }
+
+        val again = if (format.numbered) {
+            output
+        } else {
+            generate(
+                lines,
+                history,
+                terms,
+                source,
+                timing,
+                retry = true,
+                numbers = true,
+            )
+        }
+        val numbered = format.parseNumbered(again, lines.size)
+        if (numbered.count { it == null } * 2 <= lines.size) {
+            return lines.indices.map {
+                numbered[it] ?: translateLine(lines[it], history, terms, source, timing, retry = true)
+            }
+        }
+
         val (first, second) = lines.chunked((lines.size + 1) / 2)
         val done = translateBatch(first, history, terms, source, timing, retry = true)
         val after = history + first.zip(done, ::TranslatedLine)
@@ -82,9 +109,12 @@ internal class LocalLlm(
         source: SourceLanguage,
         timing: Timings.Record?,
         retry: Boolean,
+        numbers: Boolean = format.numbered,
     ): String {
-        val maxTokens = source.maxTokens(lines).coerceAtMost(MAX_OUTPUT_TOKENS)
-        val prompt = format.prompt(lines, history.takeLast(HISTORY_LINES), terms, source)
+        // 硬加的編號也要算進去，全是短句的頁才不會被截斷
+        val extra = if (numbers && !format.numbered) lines.size * NUMBER_TOKENS else 0
+        val maxTokens = (source.maxTokens(lines) + extra).coerceAtMost(MAX_OUTPUT_TOKENS)
+        val prompt = format.prompt(lines, history.takeLast(HISTORY_LINES), terms, source, numbers)
         timing?.update {
             requests++
             if (retry) retries++
@@ -115,6 +145,9 @@ internal class LocalLlm(
     companion object {
         const val CONTEXT_SIZE = 3072
         private const val MAX_OUTPUT_TOKENS = 1024
+
+        /** 一行的編號（「12. 」）大約幾個 token。 */
+        private const val NUMBER_TOKENS = 4
         private const val HISTORY_LINES = 6
 
         /** 這支手機的處理器能不能執行（需要 64 位元）。 */

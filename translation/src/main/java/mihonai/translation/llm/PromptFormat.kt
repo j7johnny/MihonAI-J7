@@ -21,7 +21,7 @@ enum class PromptFormat(
     /** 一次最多翻幾行。 */
     val linesTogether: Int = 12,
     /** 每行加上編號：不是專門一行對一行訓練的模型，有編號才不會漏行。 */
-    private val numbered: Boolean = false,
+    val numbered: Boolean = false,
     /** 提示格式裡有放對照表的地方。沒有的話，先把原文裡的名字換成譯名再翻。 */
     private val hasGlossary: Boolean = true,
 ) {
@@ -230,13 +230,20 @@ enum class PromptFormat(
     fun parse(output: String, count: Int, numbers: Boolean = numbered): List<String>? {
         val lines = output.replace(MARKER, "").lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (count == 1) return lines.takeIf { it.isNotEmpty() }
-        if (numbers) {
-            val byNumber = lines.mapNotNull { line ->
-                NUMBER.find(line)?.let { it.groupValues[1].toInt() to line.substring(it.range.last + 1).trim() }
-            }.toMap()
-            return List(count) { byNumber[it + 1]?.takeIf(String::isNotEmpty) ?: return null }
-        }
+        if (numbers) return parseNumbered(output, count).map { it ?: return null }
         return lines.takeIf { it.size == count }
+    }
+
+    /**
+     * 有編號的輸出照編號對回 [count] 句；沒有那個編號（被合併、漏掉）或是空的是 null。
+     * 有編號就知道是哪一句，少幾句也不用整批重來。
+     */
+    fun parseNumbered(output: String, count: Int): List<String?> {
+        val byNumber = output.replace(MARKER, "").lines().mapNotNull { text ->
+            val line = text.trim()
+            NUMBER.find(line)?.let { it.groupValues[1].toInt() to line.substring(it.range.last + 1).trim() }
+        }.toMap()
+        return List(count) { byNumber[it + 1]?.takeIf(String::isNotEmpty) }
     }
 
     protected companion object {
