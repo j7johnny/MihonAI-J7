@@ -24,6 +24,24 @@ class TextTest {
     }
 
     @Test
+    fun `glossary names become simplified for the model and come back as written`() {
+        val converter = OpenCC { File("src/main/assets/opencc/$it").inputStream() }
+
+        converter.t2s("瑪麗亞") shouldBe "玛丽亚"
+        converter.t2s("蘿拉") shouldBe "萝拉"
+        converter.t2s("緹耶拉") shouldBe "缇耶拉"
+        // 台灣的寫法（裡）先回到標準的繁體再轉簡體
+        converter.t2s("裡面") shouldBe "里面"
+        // 本來就是簡繁同形的不動；假名、英文也不動
+        converter.t2s("里奈") shouldBe "里奈"
+        converter.t2s("ノル A") shouldBe "ノル A"
+        // 模型照抄簡體的譯名，轉回台灣用語後就是表上寫的
+        for (name in listOf("瑪麗亞", "蘿拉", "艾露娜", "奧莉薇亞", "史塔吉亞", "巴爾特")) {
+            TaiwanTerms.toTaiwan(converter.s2twp(converter.t2s(name))) shouldBe name
+        }
+    }
+
+    @Test
     fun `punctuation turns vertical and short numbers share a cell`() {
         VerticalText.cells("「走，12點。」…") shouldContainExactly
             listOf("﹁", "走", "︐", "12", "點", "︒", "﹂", "︙")

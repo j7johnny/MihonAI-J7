@@ -37,6 +37,47 @@ class OpenCC(private val open: (String) -> InputStream) {
         return out
     }
 
+    /**
+     * 繁體（含台灣的寫法）→ 簡體，一個字一個字換。只給人名對照表的譯名用：模型輸出簡體，譯名也要是簡體它才照用。
+     * 字典是把簡轉繁那兩份反過來查的，不另外帶一份；一個簡體字對到好幾個繁體字時，那幾個字都換回它。
+     */
+    fun t2s(text: String): String {
+        val map = reversed() ?: return text
+        return buildString(text.length) { for (c in text) append(map[c] ?: c) }
+    }
+
+    private val reverse = AtomicReference<Map<Char, Char>?>(null)
+
+    @Synchronized
+    private fun reversed(): Map<Char, Char>? {
+        reverse.get()?.let { return it }
+        return runCatching {
+            val simplified = HashMap<Char, Char>(8192)
+            // 簡 → 繁（可能好幾個）反過來
+            entries("STCharacters.txt") { key, values ->
+                if (key.length == 1) values.filter { it.length == 1 }.forEach { simplified.putIfAbsent(it[0], key[0]) }
+            }
+            // 台灣的寫法先換回標準的繁體（裡 → 裏），再換成簡體（→ 里）
+            val map = HashMap(simplified)
+            entries("TWVariants.txt") { key, values ->
+                if (key.length == 1) {
+                    values.filter { it.length == 1 }.forEach { map.putIfAbsent(it[0], simplified[key[0]] ?: key[0]) }
+                }
+            }
+            map.also { reverse.set(it) }
+        }.getOrNull()
+    }
+
+    private fun entries(file: String, each: (String, List<String>) -> Unit) {
+        open(file).bufferedReader().useLines { lines ->
+            for (line in lines) {
+                if (line.isEmpty() || line.startsWith("#")) continue
+                val tab = line.indexOf('\t')
+                if (tab > 0) each(line.substring(0, tab), line.substring(tab + 1).split(' '))
+            }
+        }
+    }
+
     @Synchronized
     private fun ensureLoaded(): Chain? {
         chain.get()?.let { return it }

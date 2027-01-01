@@ -335,7 +335,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     /**
      * 翻譯一頁並存進快取。同一時間只翻一頁。[language]、[decode] 和 [read] 的相同。
-     * [manga]：用哪一部的人名對照表。[previous]：前一頁的結果，讓人名和語氣接得上。
+     * [manga]：用哪一部的人名對照表。[previous]：前面幾頁的結果（舊的在前，最多 [HISTORY_PAGES] 頁），讓人名和語氣接得上。
      * 背景還沒補，之後再呼叫 [repair]。[patient]：沒有人在等這一頁（不是讀者眼前的那一頁）；
      * 要用的時候才問，開始翻之前讀者可能剛好翻到這一頁。
      */
@@ -343,7 +343,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         key: String,
         language: SourceLanguage,
         manga: Long? = null,
-        previous: PageTranslation? = null,
+        previous: List<PageTranslation> = emptyList(),
         timing: Timings.Record? = null,
         patient: () -> Boolean = { false },
         decode: () -> Bitmap?,
@@ -378,7 +378,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         blocks: List<TextBlock>,
         language: SourceLanguage,
         manga: Long?,
-        previous: PageTranslation?,
+        previous: List<PageTranslation>,
         timing: Timings.Record?,
     ): Pair<List<TranslatedBlock>, List<Term>> {
         val spec = settings.model(language).value
@@ -439,7 +439,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 // 這句話是從上一張圖開始的，所以前文也是上一張的。不算進哪一頁的速度紀錄，另外加總
                 val started = Timings.now()
                 val (blocks, terms) = patiently({ true }) {
-                    translate(band.blocks, language, manga, above.translation, timing = null)
+                    translate(band.blocks, language, manga, listOf(above.translation), timing = null)
                 }
                 val seam = PageTranslation(band.joined.pixels.width, band.joined.pixels.height, blocks, terms)
                 val replaces = Seam.replaces(blocks, above.translation, page, band.joined.above)
@@ -544,33 +544,45 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     fun version(key: String): Long =
         listOf(stripFile(key, true), stripFile(key, false), patchFile(key)).sumOf { it.lastModified() }
 
-    /** 簡轉繁會把人名裡的字也換掉（里奈 → 裡奈），換回對照表寫的。 */
+    /**
+     * 簡轉繁會把人名裡的字也換掉（里奈 → 裡奈），換回對照表寫的。
+     * 譯名是轉成簡體才給模型的（見 [prompted]），它照抄的簡體轉回來也可能和表上的不一樣，一起換。
+     */
     private fun toTaiwan(target: String, terms: List<Term>): String {
-        val converted = TaiwanTerms.toTaiwan(converter.s2twp(target))
-        return terms.fold(converted) { text, term ->
-            text.replace(TaiwanTerms.toTaiwan(converter.s2twp(term.target)), term.target)
+        fun convert(text: String) = TaiwanTerms.toTaiwan(converter.s2twp(text))
+        return terms.fold(convert(target)) { text, term ->
+            setOf(convert(term.target), convert(converter.t2s(term.target))).fold(text) { changed, written ->
+                changed.replace(written, term.target)
+            }
         }
     }
+
+    /** 給模型看的對照表：輸出簡體的模型，譯名先轉成簡體（存進結果、顯示給使用者的仍然是表上寫的）。 */
+    private fun prompted(terms: List<Term>, format: PromptFormat): List<Term> =
+        if (format.simplifiedOutput) terms.map { it.copy(target = converter.t2s(it.target)) } else terms
 
     private suspend fun translate(
         spec: LlmSpec,
         language: SourceLanguage,
         lines: List<String>,
-        previous: PageTranslation?,
+        previous: List<PageTranslation>,
         terms: List<Term>,
         timing: Timings.Record?,
     ): List<String> {
         if (lines.isEmpty()) return emptyList()
-        val history = previous?.blocks.orEmpty().map { TranslatedLine(it.source, it.raw) }
+        val history = previous.takeLast(HISTORY_PAGES).flatMap { page ->
+            page.blocks.map { TranslatedLine(it.source, it.raw) }
+        }
+        val shown = prompted(terms, spec.format)
         return try {
-            generate(spec, language, lines, history, terms, timing)
+            generate(spec, language, lines, history, shown, timing)
         } catch (e: NpuException) {
             // NPU 中途出錯：這個模型接下來都改用 CPU，這一頁重翻
             Log.w(TAG, "NPU failed, using CPU", e)
             npu.report("${spec.name}: ${e.message}")
             npuRejected += spec.id
             unloadLlm()
-            generate(spec, language, lines, history, terms, timing)
+            generate(spec, language, lines, history, shown, timing)
         }
     }
 
@@ -931,6 +943,9 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
 
     companion object {
         private const val TAG = "MihonAI"
+
+        /** 前文最多用前面幾頁的（實際帶幾句看 PromptFormat.historyLines）。 */
+        const val HISTORY_PAGES = 4
         private val THREADS = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
         private const val SPARE_MEMORY = 700_000_000L
         private const val READINGS = 16

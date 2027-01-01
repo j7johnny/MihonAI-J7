@@ -20,7 +20,8 @@ internal class LocalLlm(
 ) : AutoCloseable by generator {
 
     /**
-     * 逐句翻譯，回傳和 [lines] 一樣多句。[previous]：前一頁的句子，讓人名和語氣接得上。
+     * 逐句翻譯，回傳和 [lines] 一樣多句。[previous]：前面幾頁的句子（舊的在前），讓人名和語氣接得上；
+     * 用得到多少看 [PromptFormat.historyLines]。
      * [source]：原文的語言。同一個載入好的模型可以輪流翻不同語言的漫畫。
      */
     suspend fun translate(
@@ -30,7 +31,7 @@ internal class LocalLlm(
         source: SourceLanguage = SourceLanguage.JAPANESE,
         timing: Timings.Record? = null,
     ): List<String> {
-        val done = previous.takeLast(HISTORY_LINES).toMutableList()
+        val done = recent(previous).toMutableList()
         val out = ArrayList<String>(lines.size)
         for (batch in batches(lines, format.linesTogether, source.batchChars)) {
             val targets = translateBatch(batch, done, terms, source, timing, retry = false)
@@ -115,6 +116,15 @@ internal class LocalLlm(
         return if (tooLong(alone)) line else alone.joinToString("")
     }
 
+    /** 最近的幾句前文：最多 [PromptFormat.historyLines] 句，合起來（原文加譯文）不超過 [HISTORY_CHARS] 個字。 */
+    private fun recent(history: List<TranslatedLine>): List<TranslatedLine> {
+        var chars = 0
+        return history.takeLast(format.historyLines).takeLastWhile {
+            chars += it.source.length + it.target.length
+            chars <= HISTORY_CHARS
+        }
+    }
+
     private suspend fun generate(
         lines: List<String>,
         history: List<TranslatedLine>,
@@ -127,7 +137,7 @@ internal class LocalLlm(
         // 硬加的編號也要算進去，全是短句的頁才不會被截斷
         val extra = if (numbers && !format.numbered) lines.size * NUMBER_TOKENS else 0
         val maxTokens = (source.maxTokens(lines) + extra).coerceAtMost(MAX_OUTPUT_TOKENS)
-        val prompt = format.prompt(lines, history.takeLast(HISTORY_LINES), terms, source, numbers)
+        val prompt = format.prompt(lines, recent(history), terms, source, numbers)
         timing?.update {
             requests++
             if (retry) retries++
@@ -161,7 +171,9 @@ internal class LocalLlm(
 
         /** 一行的編號（「12. 」）大約幾個 token。 */
         private const val NUMBER_TOKENS = 4
-        private const val HISTORY_LINES = 6
+
+        /** 前文的字數上限：句子都很長的頁（整頁旁白）才碰得到，免得提示把模型能看的長度用完。 */
+        private const val HISTORY_CHARS = 1200
 
         /** 這支手機的處理器能不能執行（需要 64 位元）。 */
         val isSupported: Boolean get() = LlamaNative.isAvailable

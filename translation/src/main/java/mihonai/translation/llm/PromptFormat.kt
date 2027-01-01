@@ -24,9 +24,27 @@ enum class PromptFormat(
     val numbered: Boolean = false,
     /** 提示格式裡有放對照表的地方。沒有的話，先把原文裡的名字換成譯名再翻。 */
     private val hasGlossary: Boolean = true,
+    /**
+     * 前文最多帶幾句（從最近的往回算，可以跨好幾頁）。實測 GalTransl 和 Sakura 從 6 句加到 24 句（大約前四頁），
+     * 譯文明顯變好、嚴重錯誤少三到四成；其他格式沒有測過，維持 6 句。
+     */
+    val historyLines: Int = 6,
+    /**
+     * 模型輸出的是簡體中文（之後才轉成台灣用語）。對照表的譯名要先轉成簡體再給它：
+     * 看到繁體的譯名，它有時不照用（表上寫「瑪麗亞」卻翻成「玛利亚」）。
+     */
+    val simplifiedOutput: Boolean = false,
 ) {
     /** SakuraLLM GalTransl：漫畫、視覺小說專用，日文 → 簡體中文（之後由 OpenCC 轉成台灣用語）。 */
-    GALTRANSL(temperature = 0.3f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f, japaneseOnly = true) {
+    GALTRANSL(
+        temperature = 0.3f,
+        topK = 20,
+        topP = 0.8f,
+        repeatPenalty = 1.05f,
+        japaneseOnly = true,
+        historyLines = 24,
+        simplifiedOutput = true,
+    ) {
         override fun compose(
             text: String,
             history: List<TranslatedLine>,
@@ -50,7 +68,15 @@ enum class PromptFormat(
     },
 
     /** SakuraLLM Sakura v2：輕小說的日翻中。前文要做成上一輪對話，模型才知道那不用翻。 */
-    SAKURA(temperature = 0.3f, topK = 20, topP = 0.8f, repeatPenalty = 1.05f, japaneseOnly = true) {
+    SAKURA(
+        temperature = 0.3f,
+        topK = 20,
+        topP = 0.8f,
+        repeatPenalty = 1.05f,
+        japaneseOnly = true,
+        historyLines = 24,
+        simplifiedOutput = true,
+    ) {
         override fun compose(
             text: String,
             history: List<TranslatedLine>,

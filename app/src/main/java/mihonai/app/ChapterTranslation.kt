@@ -52,6 +52,7 @@ import mihonai.translation.HeatLimits
 import mihonai.translation.PageTranslation
 import mihonai.translation.R
 import mihonai.translation.SourceLanguage
+import mihonai.translation.TranslationEngine
 import mihonai.translation.llm.CloudException
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.interactor.GetChapter
@@ -241,6 +242,8 @@ class ChapterTranslation private constructor(private val context: Context) {
             var previous: PageTranslation? = null
             // previous 是哪一頁的
             var translated: ReaderPage? = null
+            // 當前文用的前面幾頁（舊的在前）。沒翻成功的頁不放，也不因為它就把更前面的丟掉
+            val recent = ArrayDeque<PageTranslation>()
             var complete = true
             val repairs = ArrayDeque<Job>()
 
@@ -315,8 +318,12 @@ class ChapterTranslation private constructor(private val context: Context) {
                 attempt(page) {
                     val before = previous
                     val above = translated
-                    val translation = ReaderTranslation.translateInBackground(page, manga, chapterId, previous)
+                    val translation = ReaderTranslation.translateInBackground(page, manga, chapterId, recent.toList())
                     previous = translation
+                    if (translation != null) {
+                        recent += translation
+                        if (recent.size > TranslationEngine.HISTORY_PAGES) recent.removeFirst()
+                    }
                     translated = page
                     if (translation != null) {
                         // 先排好補背景：接縫要等很久或被取消時，這一頁的速度紀錄才收得了尾

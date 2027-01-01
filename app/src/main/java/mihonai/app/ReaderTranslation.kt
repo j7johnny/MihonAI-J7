@@ -648,10 +648,18 @@ object ReaderTranslation {
         logcat(LogPriority.WARN, e) { "Page ${page.number}" }
     }
 
-    /** 前一頁的結果（翻好了才有），讓人名和語氣接得上。 */
-    private suspend fun previous(page: ReaderPage): PageTranslation? {
-        val before = page.chapter.pages?.getOrNull(page.index - 1)?.takeIf { it in finished } ?: return null
-        return image(before)?.let { cached(it, before.mangaId) }
+    /**
+     * 前面幾頁的結果（舊的在前），讓人名和語氣接得上。只拿緊接在前面、已經翻好的：
+     * 中間有一頁還沒翻好就到那裡為止，不跳過去拿更前面的。
+     */
+    private suspend fun previous(page: ReaderPage): List<PageTranslation> {
+        val pages = page.chapter.pages ?: return emptyList()
+        val found = ArrayList<PageTranslation>()
+        for (back in 1..TranslationEngine.HISTORY_PAGES) {
+            val before = pages.getOrNull(page.index - back)?.takeIf { it in finished } ?: break
+            found += image(before)?.let { cached(it, before.mangaId) } ?: break
+        }
+        return found.asReversed()
     }
 
     /** 讓檢視器換上譯文。[replace]：現在顯示的是不是譯文 → 要不要換。 */
@@ -695,7 +703,7 @@ object ReaderTranslation {
     private suspend fun translate(
         image: Image,
         manga: Long?,
-        previous: PageTranslation?,
+        previous: List<PageTranslation>,
         timing: Timings.Record,
         patient: () -> Boolean,
         onStart: () -> Unit,
@@ -719,7 +727,7 @@ object ReaderTranslation {
         page: ReaderPage,
         manga: Long,
         chapter: Long,
-        previous: PageTranslation?,
+        previous: List<PageTranslation>,
     ): PageTranslation? =
         image(page, manga)?.let { image ->
             val timing = backgroundTiming(page)

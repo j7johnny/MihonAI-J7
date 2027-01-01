@@ -201,6 +201,48 @@ class PromptFormatTest {
     }
 
     @Test
+    fun `sakura and galtransl see four pages of earlier lines and the rest see six lines`(): Unit = runBlocking {
+        val prompts = ArrayList<String>()
+        val generator = object : TextGenerator {
+            override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
+                prompts += prompt
+                return "譯文"
+            }
+
+            override fun close() = Unit
+        }
+        // 前面 30 句，譯文各不相同才數得出帶了幾句
+        val earlier = (1..30).map { TranslatedLine("原文$it", "前文第${it}句") }
+        fun carried(format: PromptFormat): Int {
+            prompts.clear()
+            runBlocking { LocalLlm(generator, format).translate(listOf("行くぞ"), earlier) }
+            return (1..30).count { "前文第${it}句" in prompts.first() || "原文$it\n" in prompts.first() + "\n" }
+        }
+
+        carried(PromptFormat.GALTRANSL) shouldBe 24
+        carried(PromptFormat.SAKURA) shouldBe 24
+        carried(PromptFormat.QWEN) shouldBe 6
+        carried(PromptFormat.HY_MT3) shouldBe 6
+        // 帶的是最近的那幾句
+        prompts.clear()
+        LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("行くぞ"), earlier)
+        ("前文第6句\n" in prompts.first()) shouldBe false
+        ("前文第7句\n" in prompts.first()) shouldBe true
+
+        // 句子很長時照字數收：不會把模型能看的長度用完
+        val long = (1..24).map { TranslatedLine("長".repeat(100), "第${it}句" + "文".repeat(100)) }
+        prompts.clear()
+        LocalLlm(generator, PromptFormat.GALTRANSL).translate(listOf("行くぞ"), long)
+        (1..24).count { "第${it}句文" in prompts.first() } shouldBe 5
+        ("第24句文" in prompts.first()) shouldBe true
+    }
+
+    @Test
+    fun `only the models that answer in simplified chinese get simplified names`() {
+        PromptFormat.entries.filter { it.simplifiedOutput } shouldBe listOf(PromptFormat.GALTRANSL, PromptFormat.SAKURA)
+    }
+
+    @Test
     fun `names in the glossary reach every model`() {
         val terms = listOf(Term("美咲", "美咲子"), Term("健太", "阿健"))
         for (format in PromptFormat.entries) {
