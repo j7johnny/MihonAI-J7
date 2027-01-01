@@ -103,6 +103,10 @@
     <string name="mihonai_downloads_auto">下載完自動翻譯</string>
     <string name="mihonai_downloads_auto_summary">新下載的章節會在背景翻好。</string>
     <string name="mihonai_downloads_charging">只在充電時翻譯</string>
+    <string name="mihonai_downloads_battery">電量低於 %1$d%% 就停下來</string>
+    <string name="mihonai_downloads_battery_off">不看電量</string>
+    <string name="mihonai_downloads_battery_summary">只在沒充電時看電量。停下來之後，接上充電器會從停下來的那一頁接著翻。拉到最左邊是不看電量（電量不足時系統仍然會讓它停）。</string>
+    <string name="mihonai_downloads_battery_low">電量低於 %1$d%%，先停下來；接上充電器後會接著翻</string>
     <string name="mihonai_downloads_empty">書庫裡沒有已下載的章節</string>
     <string name="mihonai_downloads_count">已翻好 %1$d／%2$d 話</string>
     <string name="mihonai_downloads_all">全部翻譯</string>

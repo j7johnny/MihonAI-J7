@@ -189,6 +189,11 @@ class TranslationSettings(context: Context) {
     /** 只在充電時翻譯下載的章節。 */
     val onlyCharging: StateFlow<Boolean> = _onlyCharging.asStateFlow()
 
+    private val _minBattery = MutableStateFlow(preferences.getInt(KEY_MIN_BATTERY, DEFAULT_MIN_BATTERY))
+
+    /** 沒在充電時，電量低於百分之幾就不翻下載的章節；0 是不看電量。 */
+    val minBattery: StateFlow<Int> = _minBattery.asStateFlow()
+
     private val _pagesAhead = MutableStateFlow(preferences.getInt(KEY_AHEAD, 2))
 
     /** 除了目前這頁，先翻好後面幾頁。 */
@@ -294,34 +299,46 @@ class TranslationSettings(context: Context) {
         preferences.edit().putBoolean(KEY_CHARGING, value).apply()
     }
 
+    fun setMinBattery(value: Int) {
+        _minBattery.value = value.coerceIn(0, MAX_MIN_BATTERY)
+        preferences.edit().putInt(KEY_MIN_BATTERY, _minBattery.value).apply()
+    }
+
     fun setPagesAhead(value: Int) {
         _pagesAhead.value = value
         preferences.edit().putInt(KEY_AHEAD, value).apply()
     }
 
-    private companion object {
-        fun key(name: String, language: SourceLanguage) =
+    companion object {
+        /** 和多數手機的「電量不足」差不多：沒設定過的人，行為和以前一樣。 */
+        const val DEFAULT_MIN_BATTERY = 20
+
+        /** 最高能設到多少；再高就幾乎等於「只在充電時翻譯」。 */
+        const val MAX_MIN_BATTERY = 80
+
+        private fun key(name: String, language: SourceLanguage) =
             if (language == SourceLanguage.JAPANESE) name else "${name}_${language.code}"
 
-        const val KEY_ENABLED = "enabled"
-        const val KEY_LANGUAGE = "source_language"
-        const val KEY_REMINDED = "reminded_"
-        const val KEY_MODEL = "model"
-        const val KEY_OCR = "ocr"
-        const val KEY_REREAD = "reread_vertical"
-        const val KEY_NPU = "npu"
-        const val KEY_NPU_POWER = "npu_power"
-        const val KEY_HEAT_MODE = "heat_mode"
-        const val KEY_HEAT_CUSTOM = "heat_custom"
-        const val KEY_CLOUD_URL = "cloud_url"
-        const val KEY_CLOUD_KEY = "cloud_key"
-        const val KEY_CLOUD_MODEL = "cloud_model"
-        const val KEY_BUBBLES = "detect_bubbles"
-        const val KEY_SKIP_ARTWORK = "skip_artwork"
-        const val KEY_REPAIR = "repair_background"
-        const val KEY_PEEK = "peek_button"
-        const val KEY_DOWNLOADS = "translate_downloads"
-        const val KEY_CHARGING = "only_charging"
-        const val KEY_AHEAD = "pages_ahead"
+        private const val KEY_ENABLED = "enabled"
+        private const val KEY_LANGUAGE = "source_language"
+        private const val KEY_REMINDED = "reminded_"
+        private const val KEY_MODEL = "model"
+        private const val KEY_OCR = "ocr"
+        private const val KEY_REREAD = "reread_vertical"
+        private const val KEY_NPU = "npu"
+        private const val KEY_NPU_POWER = "npu_power"
+        private const val KEY_HEAT_MODE = "heat_mode"
+        private const val KEY_HEAT_CUSTOM = "heat_custom"
+        private const val KEY_CLOUD_URL = "cloud_url"
+        private const val KEY_CLOUD_KEY = "cloud_key"
+        private const val KEY_CLOUD_MODEL = "cloud_model"
+        private const val KEY_BUBBLES = "detect_bubbles"
+        private const val KEY_SKIP_ARTWORK = "skip_artwork"
+        private const val KEY_REPAIR = "repair_background"
+        private const val KEY_PEEK = "peek_button"
+        private const val KEY_DOWNLOADS = "translate_downloads"
+        private const val KEY_CHARGING = "only_charging"
+        private const val KEY_MIN_BATTERY = "min_battery"
+        private const val KEY_AHEAD = "pages_ahead"
     }
 }

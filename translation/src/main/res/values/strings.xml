@@ -103,6 +103,10 @@
     <string name="mihonai_downloads_auto">Translate after downloading</string>
     <string name="mihonai_downloads_auto_summary">Newly downloaded chapters are translated in the background.</string>
     <string name="mihonai_downloads_charging">Only while charging</string>
+    <string name="mihonai_downloads_battery">Stop when the battery is below %1$d%%</string>
+    <string name="mihonai_downloads_battery_off">Ignore the battery level</string>
+    <string name="mihonai_downloads_battery_summary">Only counts while the phone is not charging. After stopping, it goes on from the same page once the phone is plugged in. All the way to the left ignores the level (the system still stops it when the battery is low).</string>
+    <string name="mihonai_downloads_battery_low">Stopped: the battery is below %1$d%%. It goes on once the phone is plugged in</string>
     <string name="mihonai_downloads_empty">No downloaded chapters in the library</string>
     <string name="mihonai_downloads_count">%1$d of %2$d chapters translated</string>
     <string name="mihonai_downloads_all">Translate all</string>

@@ -139,16 +139,26 @@ private fun DownloadedChapters(padding: PaddingValues) {
                     headlineContent = {
                         Text(current?.title ?: stringResource(R.string.mihonai_downloads_waiting, queue.size))
                     },
-                    supportingContent = current?.let {
-                        {
-                            Column {
-                                Text(it.describe(context, queue.size))
-                                LinearProgressIndicator(
-                                    progress = { it.page.toFloat() / it.pages },
-                                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                                )
+                    supportingContent = when {
+                        current != null -> {
+                            {
+                                Column {
+                                    Text(current.describe(context, queue.size))
+                                    LinearProgressIndicator(
+                                        progress = { current.page.toFloat() / current.pages },
+                                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                    )
+                                }
                             }
                         }
+                        // 還沒開始、也不會開始：寫出在等什麼
+                        translation.isBatteryLow() -> {
+                            {
+                                val minimum = engine.settings.minBattery.collectAsState().value
+                                Text(stringResource(R.string.mihonai_downloads_battery_low, minimum))
+                            }
+                        }
+                        else -> null
                     },
                     trailingContent = {
                         TextButton(onClick = translation::cancelAll) { Text(stringResource(R.string.mihonai_cancel)) }

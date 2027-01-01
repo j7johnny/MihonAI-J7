@@ -9,6 +9,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
@@ -137,17 +138,25 @@ class ChapterTranslation private constructor(private val context: Context) {
         _results.update { it - chapters.toSet() }
     }
 
-    /** 設定（例如「只在充電時」）改變後，照新的條件重新排程。 */
+    /** 設定（例如「只在充電時」、最低電量）改變後，照新的條件重新排程。電量太低而停下來時也是走這裡。 */
     fun reschedule() {
         if (_queue.value.isNotEmpty()) start(ExistingWorkPolicy.REPLACE)
     }
 
+    /** 沒在充電，而且電量低於設定的下限：先不翻，等接上充電器。 */
+    fun isBatteryLow() = engine.heat.tooLow(engine.settings.minBattery.value)
+
     private fun start(policy: ExistingWorkPolicy) {
+        // 電量太低時也是等充電：沒插電的話電量只會更低
+        val waiting = isBatteryLow()
         val constraints = Constraints.Builder()
-            .setRequiresCharging(engine.settings.onlyCharging.value)
+            .setRequiresCharging(engine.settings.onlyCharging.value || waiting)
             .setRequiresBatteryNotLow(true)
             .build()
-        val request = OneTimeWorkRequestBuilder<ChapterTranslationWorker>().setConstraints(constraints).build()
+        val request = OneTimeWorkRequestBuilder<ChapterTranslationWorker>()
+            .setConstraints(constraints)
+            .setInputData(Data.Builder().putBoolean(ChapterTranslationWorker.KEY_WAITING, waiting).build())
+            .build()
         context.workManager.enqueueUniqueWork(WORK_NAME, policy, request)
     }
 
@@ -176,6 +185,9 @@ class ChapterTranslation private constructor(private val context: Context) {
                 } catch (e: CloudException) {
                     // 雲端連不上或被拒絕：後面每一頁都會一樣。這一話留在佇列裡，等一下再從這一頁接著做
                     logcat(LogPriority.WARN, e) { "The cloud API failed; chapter $chapterId stays queued" }
+                    throw e
+                } catch (e: BatteryLowException) {
+                    // 這一話留在佇列裡，接上充電器後從這一頁接著做
                     throw e
                 } catch (e: Exception) {
                     logcat(LogPriority.ERROR, e) { "Failed to translate chapter $chapterId" }
@@ -246,6 +258,11 @@ class ChapterTranslation private constructor(private val context: Context) {
             }
 
             for ((index, page) in pages.withIndex()) {
+                if (isBatteryLow()) {
+                    // 翻好的頁把背景補完再停：接著做的時候這幾頁不會再碰
+                    repairs.joinAll()
+                    throw BatteryLowException()
+                }
                 val progress = Progress(chapterId, title, index + 1, pages.size, cooling = false)
                 _progress.value = progress
                 var rested = 0L
@@ -355,6 +372,9 @@ class ChapterTranslation private constructor(private val context: Context) {
     }
 }
 
+/** 電量低於設定的下限：整話翻譯停在這一頁，等接上充電器。 */
+internal class BatteryLowException : Exception()
+
 /** 在背景執行 [ChapterTranslation]，並用通知顯示進度。 */
 class ChapterTranslationWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
 
@@ -370,6 +390,19 @@ class ChapterTranslationWorker(context: Context, parameters: WorkerParameters) :
         )
         // 佇列裡可能有不同語言的漫畫：有任何一個語言能翻就開始，不能翻的章節會記成沒翻成功
         if (SourceLanguage.entries.none(ReaderTranslation.engine::isReady)) return Result.failure()
+        // 這一個是不是因為電量太低、排成「充電時才做」的
+        val waited = inputData.getBoolean(KEY_WAITING, false)
+        if (translation.isBatteryLow()) {
+            // 排進來之後電量才掉下去的：換成等充電。已經是等充電的還讀到沒插電（系統和我們讀到的不一樣）：
+            // 不再換，交給系統晚一點再試，才不會換了又馬上開始、開始又換
+            return if (waited) Result.retry() else waitForCharging()
+        }
+        if (waited) {
+            // 接上充電器了：換回平常的排程再開始。不換的話，之後電量夠了拔掉充電器也會被系統停下來
+            translation.reschedule()
+            return Result.success()
+        }
+        NotificationManagerCompat.from(applicationContext).cancel(NOTIFICATION_STOPPED)
         setForegroundSafely()
         return withContext(Dispatchers.Default) {
             val updates = translation.progress
@@ -380,11 +413,28 @@ class ChapterTranslationWorker(context: Context, parameters: WorkerParameters) :
             } catch (_: CloudException) {
                 // 佇列還在：過一陣子再試（間隔會越拉越長）
                 return@withContext Result.retry()
+            } catch (_: BatteryLowException) {
+                return@withContext waitForCharging()
             } finally {
                 updates.cancel()
             }
             Result.success()
         }
+    }
+
+    /** 佇列還在：告訴使用者為什麼停了，換成「充電時才做」的排程（這一個工作會被它取代）。 */
+    private fun waitForCharging(): Result {
+        val minimum = ReaderTranslation.engine.settings.minBattery.value
+        val stopped = applicationContext.notificationBuilder(CHANNEL) {
+            setSmallIcon(android.R.drawable.ic_menu_edit)
+            setContentTitle(applicationContext.getString(R.string.mihonai_channel))
+            setContentText(applicationContext.getString(R.string.mihonai_downloads_battery_low, minimum))
+            setContentIntent(DownloadedTranslationActivity.pendingIntent(applicationContext))
+            setAutoCancel(true)
+        }.build()
+        applicationContext.notify(NOTIFICATION_STOPPED, stopped)
+        translation.reschedule()
+        return Result.success()
     }
 
     override suspend fun getForegroundInfo() = ForegroundInfo(
@@ -406,9 +456,12 @@ class ChapterTranslationWorker(context: Context, parameters: WorkerParameters) :
         setOnlyAlertOnce(true)
     }.build()
 
-    private companion object {
-        const val CHANNEL = "mihonai_translation"
-        const val NOTIFICATION = -9001
+    companion object {
+        /** 排程時電量太低，排成「充電時才做」的（見 [ChapterTranslation.isBatteryLow]）。 */
+        const val KEY_WAITING = "waiting_for_charger"
+        private const val CHANNEL = "mihonai_translation"
+        private const val NOTIFICATION = -9001
+        private const val NOTIFICATION_STOPPED = -9002
     }
 }
 

@@ -219,6 +219,7 @@ private fun TranslationSettings(language: SourceLanguage?, draft: SettingsDraft,
     val pagesAhead by settings.pagesAhead.collectAsState()
     val translateDownloads by settings.translateDownloads.collectAsState()
     val onlyCharging by settings.onlyCharging.collectAsState()
+    val minBattery by settings.minBattery.collectAsState()
     val states by engine.models.states.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -255,6 +256,33 @@ private fun TranslationSettings(language: SourceLanguage?, draft: SettingsDraft,
         settings.setOnlyCharging(it)
         ChapterTranslation.get(context).reschedule()
     }
+    // 只在充電時才翻的話，電量用不到
+    if (!onlyCharging) {
+        ListItem(
+            headlineContent = {
+                Text(
+                    if (minBattery == 0) {
+                        stringResource(R.string.mihonai_downloads_battery_off)
+                    } else {
+                        stringResource(R.string.mihonai_downloads_battery, minBattery)
+                    },
+                )
+            },
+            supportingContent = {
+                Column {
+                    Slider(
+                        value = minBattery.toFloat(),
+                        onValueChange = { settings.setMinBattery((it / BATTERY_STEP).roundToInt() * BATTERY_STEP) },
+                        // 放開才重新排程：拖的時候每過一格就重排，正在翻的那一頁會一直重來
+                        onValueChangeFinished = { ChapterTranslation.get(context).reschedule() },
+                        valueRange = 0f..MAX_MIN_BATTERY.toFloat(),
+                        steps = MAX_MIN_BATTERY / BATTERY_STEP - 1,
+                    )
+                    Text(stringResource(R.string.mihonai_downloads_battery_summary))
+                }
+            },
+        )
+    }
 
     Header(R.string.mihonai_header_speed)
     var timingSummary by remember { mutableStateOf(engine.timings.summary()) }
@@ -267,7 +295,8 @@ private fun TranslationSettings(language: SourceLanguage?, draft: SettingsDraft,
                 } +
                 "sourceLanguage=${sourceLanguage?.code ?: "auto"} useNpu=$useNpu npuState=$npuState\n" +
                 "npuPower=${npuPower?.mode ?: "auto"} batteryC=${engine.heat.batteryC() ?: "-"} " +
-                "charging=${engine.heat.charging() ?: "-"}\n" +
+                "charging=${engine.heat.charging() ?: "-"} battery=${engine.heat.level() ?: "-"} " +
+                "minBattery=$minBattery onlyCharging=$onlyCharging\n" +
                 "heatMode=${settings.heatMode.value.name.lowercase()} " +
                 HeatSettings.Item.entries.joinToString(" ") { "${it.name.lowercase()}=${settings.heat.value[it]}" } +
                 "\n" +
@@ -607,6 +636,10 @@ private fun <T> Choices(options: List<T>, selected: T, label: (T) -> Int, onSele
 }
 
 private const val BATTERY_REFRESH_MS = 10_000L
+
+/** 最低電量的滑桿一格是百分之幾。 */
+private const val BATTERY_STEP = 5
+private const val MAX_MIN_BATTERY = mihonai.translation.TranslationSettings.MAX_MIN_BATTERY
 
 /** 溫度寫成 37 或 37.5。 */
 internal fun degrees(celsius: Float): String =

@@ -27,6 +27,19 @@ class HeatTest {
     }
 
     @Test
+    fun `a low battery only stops chapter translation while the phone is not charging`() {
+        batteryTooLow(level = 19, charging = false, minimum = 20) shouldBe true
+        batteryTooLow(level = 20, charging = false, minimum = 20) shouldBe false
+        // 插著電：電量只會往上，不用停
+        batteryTooLow(level = 5, charging = true, minimum = 20) shouldBe false
+        // 0 是不看電量
+        batteryTooLow(level = 1, charging = false, minimum = 0) shouldBe false
+        // 讀不到電量就沒有根據停；讀不到有沒有插電當成沒插
+        batteryTooLow(level = null, charging = false, minimum = 20) shouldBe false
+        batteryTooLow(level = 19, charging = null, minimum = 20) shouldBe true
+    }
+
+    @Test
     fun `the system saying it is hot counts even when the battery is cool or unreadable`() {
         HeatRule.level(HeatReading(30f, status = 3), HeatLevel.COOL, limits) shouldBe HeatLevel.STOP
         HeatRule.level(HeatReading(null, status = 1), HeatLevel.COOL, limits) shouldBe HeatLevel.WARM
