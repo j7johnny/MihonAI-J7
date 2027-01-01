@@ -4,17 +4,21 @@ name: MihonAI models
 on:
   workflow_dispatch:
     inputs:
-      lines:
-        description: 只量 GalTransl 把行數弄錯的頻率（ModelLabTest 的另一個測試），不跑每個模型
-        type: boolean
-        default: false
+      lab:
+        description: 不跑每個模型，只用 GalTransl 做一個實驗：lines 量行數對不回來時要問幾次，numbering 比較一開始就加編號的譯文
+        type: choice
+        default: none
+        options:
+          - none
+          - lines
+          - numbering
 
 permissions:
   contents: read
 
 jobs:
   lines:
-    if: ${{ inputs.lines }}
+    if: ${{ inputs.lab != 'none' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -29,19 +33,19 @@ jobs:
           mkdir -p "$RUNNER_TEMP/llama"
           curl -sSfL https://github.com/ggml-org/llama.cpp/releases/download/b13044/llama-b13044-bin-ubuntu-x64.tar.gz \
             | tar xz -C "$RUNNER_TEMP/llama" --strip-components=1
-      - name: Count lines
+      - name: Run the experiment
         env:
           MIHONAI_LAB_MODEL: galtransl-v4-4b
-          MIHONAI_LAB_LINES: "1"
+          MIHONAI_LAB_LINES: ${{ inputs.lab }}
           MIHONAI_LAB_LLAMA: ${{ runner.temp }}/llama
           MIHONAI_LAB_DIRECTORY: ${{ runner.temp }}
-        run: ./gradlew :translation:testDebugUnitTest --tests '*ModelLabTest.measures*'
+        run: ./gradlew :translation:testDebugUnitTest --tests '*ModelLabTest*'
       - name: Show the result
         if: always()
         run: cat "$RUNNER_TEMP/result.md" | tee "$GITHUB_STEP_SUMMARY"
 
   model:
-    if: ${{ !inputs.lines }}
+    if: ${{ inputs.lab == 'none' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:

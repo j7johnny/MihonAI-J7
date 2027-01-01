@@ -12,6 +12,7 @@ import mihonai.translation.llm.TranslatedLine
 import mihonai.translation.model.ModelCatalog
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import java.io.File
 import java.security.MessageDigest
@@ -70,6 +71,7 @@ class ModelLabTest {
     )
 
     @Test
+    @DisabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = "lines|numbering")
     fun `translates a page line by line`(): Unit = runBlocking {
         val spec = ModelCatalog.llms.single { it.id == System.getenv("MIHONAI_LAB_MODEL") }
         // 只會日翻中的模型不用試其他語言
@@ -150,7 +152,7 @@ class ModelLabTest {
      * 2027-01 用 GalTransl v4 4B 量到：照原樣 16 次裡 5 次行數不對（都是少了），每行加編號 16 次都對得回來。
      */
     @Test
-    @EnabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = ".+")
+    @EnabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = "lines")
     fun `measures how many requests a tricky page takes`(): Unit = runBlocking {
         val spec = ModelCatalog.llms.single { it.id == System.getenv("MIHONAI_LAB_MODEL") }
         val model = File(directory, spec.file.name)
@@ -189,6 +191,80 @@ class ModelLabTest {
             }
         }
         result.appendText("\n$runs 頁一共問了 $total 次（每頁一次就是 $runs 次）\n$details")
+    }
+
+    /**
+     * 同一批台詞（[LabCorpus]）用兩種方式各翻一次，並排寫進 result.md，給人比品質：
+     * 「現在」是 App 的做法（第一次照原樣，行數不對才加編號）；「編號」是一開始每行就加編號。
+     * 每一話各自帶著前一頁的譯文當前文，和實際閱讀時一樣。`MIHONAI_LAB_LINES=numbering` 才跑。
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = "numbering")
+    fun `compares numbering every line from the start`(): Unit = runBlocking {
+        val spec = ModelCatalog.llms.single { it.id == System.getenv("MIHONAI_LAB_MODEL") }
+        val model = File(directory, spec.file.name)
+        ProcessBuilder("curl", "-sSfL", "-o", model.path, spec.file.url).inheritIO().start().waitFor() shouldBe 0
+        model.length() shouldBe spec.file.size
+
+        var calls = 0
+        var characters = 0
+        val generator = object : TextGenerator {
+            override suspend fun generate(prompt: String, maxTokens: Int, format: PromptFormat): String {
+                calls++
+                // 和 NPU 上一樣固定種子
+                return complete(model, prompt, maxTokens, format).also { characters += it.length }
+            }
+
+            override fun close() = Unit
+        }
+        val llm = LocalLlm(generator, spec.format)
+
+        /** 一開始就加編號；沒有編號的那幾句各自單獨翻。 */
+        suspend fun numbered(page: List<String>, history: List<TranslatedLine>, terms: List<Term>): List<String> {
+            if (page.size == 1) return llm.translate(page, history, terms)
+            val tokens = SourceLanguage.JAPANESE.maxTokens(page) + page.size * 4
+            val output = generator.generate(
+                spec.format.prompt(page, history.takeLast(6), terms, numbers = true),
+                tokens,
+                spec.format,
+            )
+            val lines = spec.format.parseNumbered(output, page.size)
+            return page.indices.map { lines[it] ?: llm.translate(listOf(page[it]), history, terms).single() }
+        }
+
+        val result = File(directory, "result.md")
+        result.writeText("### ${spec.name}：一開始就加編號\n\n")
+        val rows = StringBuilder("| 話 | 頁 | 行 | 原文 | 現在 | 編號 |\n|---|---|---|---|---|---|\n")
+        val totals = IntArray(4)
+        for (chapter in LabCorpus.chapters) {
+            var current = emptyList<TranslatedLine>()
+            var other = emptyList<TranslatedLine>()
+            for ((index, page) in chapter.pages.withIndex()) {
+                calls = 0
+                characters = 0
+                val now = llm.translate(page, current, chapter.terms)
+                totals[0] += calls
+                totals[1] += characters
+                calls = 0
+                characters = 0
+                val numbers = numbered(page, other, chapter.terms)
+                totals[2] += calls
+                totals[3] += characters
+                current = page.zip(now, ::TranslatedLine)
+                other = page.zip(numbers, ::TranslatedLine)
+                for (line in page.indices) {
+                    fun cell(text: String) = text.replace("|", "｜").replace("\n", " ")
+                    rows.append(
+                        "| ${chapter.title} | ${index + 1} | ${line + 1} | ${cell(
+                            page[line],
+                        )} | ${cell(now[line])} | ${cell(numbers[line])} |\n",
+                    )
+                }
+            }
+        }
+        val pages = LabCorpus.chapters.sumOf { it.pages.size }
+        result.appendText("$pages 頁。現在的做法問了 ${totals[0]} 次、模型一共輸出 ${totals[1]} 個字；")
+        result.appendText("一開始就加編號問了 ${totals[2]} 次、輸出 ${totals[3]} 個字。\n\n$rows")
     }
 
     private fun complete(model: File, prompt: String, maxTokens: Int, format: PromptFormat, seed: Int = 42): String {
