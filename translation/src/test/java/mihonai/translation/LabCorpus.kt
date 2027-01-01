@@ -11,6 +11,19 @@ internal object LabCorpus {
     /** [real]：真實漫畫的台詞（下面那一話）；其他是自己寫的。 */
     class Chapter(val title: String, val terms: List<Term>, val pages: List<List<String>>, val real: Boolean = false)
 
+    /**
+     * 從檔案讀台詞：一行一個對話框，空一行是下一頁，單獨一行 `=====` 是下一話。
+     * 給有版權、不能放進專案的台詞用（例如 App「已翻譯的內容」複製出來的原文），只在自己的電腦上跑。
+     * [pages]：每一話最多拿幾頁。
+     */
+    fun read(file: java.io.File, pages: Int = Int.MAX_VALUE): List<Chapter> =
+        file.readText().split(Regex("(?m)^=====\\s*$")).mapIndexed { index, chapter ->
+            val all = chapter.trim().split(Regex("\\n\\s*\\n")).map { page ->
+                page.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            }.filter { it.isNotEmpty() }
+            Chapter("${index + 1}", emptyList(), all.take(pages), real = true)
+        }.filter { it.pages.isNotEmpty() }
+
     val chapters = listOf(
         Chapter(
             title = "校園",

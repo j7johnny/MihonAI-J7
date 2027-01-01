@@ -237,9 +237,13 @@ class ModelLabTest {
         result.writeText("### ${spec.name}：一開始就加編號\n\n")
         val rows = StringBuilder("| 話 | 頁 | 行 | 原文 | 現在 | 編號 |\n|---|---|---|---|---|---|\n")
         val totals = IntArray(4)
-        // numbering-real：只翻真實漫畫的那一話；numbering：只翻自己寫的
+        // numbering-real：只翻真實漫畫的那一話；numbering：只翻自己寫的。
+        // MIHONAI_LAB_CORPUS 指到一個檔案的話改翻那裡面的（見 LabCorpus.read），MIHONAI_LAB_PAGES 是每一話最多幾頁
         val real = System.getenv("MIHONAI_LAB_LINES") == "numbering-real"
-        for (chapter in LabCorpus.chapters.filter { it.real == real }) {
+        val chapters = System.getenv("MIHONAI_LAB_CORPUS")?.takeIf { it.isNotEmpty() }?.let {
+            LabCorpus.read(File(it), System.getenv("MIHONAI_LAB_PAGES")?.toIntOrNull() ?: Int.MAX_VALUE)
+        } ?: LabCorpus.chapters.filter { it.real == real }
+        for (chapter in chapters) {
             var current = emptyList<TranslatedLine>()
             var other = emptyList<TranslatedLine>()
             for ((index, page) in chapter.pages.withIndex()) {
@@ -265,7 +269,7 @@ class ModelLabTest {
                 }
             }
         }
-        val pages = LabCorpus.chapters.filter { it.real == real }.sumOf { it.pages.size }
+        val pages = chapters.sumOf { it.pages.size }
         result.appendText("$pages 頁。現在的做法問了 ${totals[0]} 次、模型一共輸出 ${totals[1]} 個字；")
         result.appendText("一開始就加編號問了 ${totals[2]} 次、輸出 ${totals[3]} 個字。\n\n$rows")
     }
