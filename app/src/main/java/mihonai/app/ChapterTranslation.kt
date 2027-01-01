@@ -298,7 +298,7 @@ class ChapterTranslation private constructor(private val context: Context) {
                 attempt(page) {
                     val before = previous
                     val above = translated
-                    val translation = ReaderTranslation.translateInBackground(page, manga, previous)
+                    val translation = ReaderTranslation.translateInBackground(page, manga, chapterId, previous)
                     previous = translation
                     translated = page
                     if (translation != null) {

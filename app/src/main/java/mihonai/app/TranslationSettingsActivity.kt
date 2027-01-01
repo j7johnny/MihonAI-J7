@@ -560,17 +560,11 @@ private fun TranslationSettings(language: SourceLanguage?, draft: SettingsDraft,
             )
         },
     )
+    // 翻好的頁不會因為改設定而消失；要重翻、要清空都在這個畫面
     ListItem(
-        modifier = Modifier.clickable {
-            scope.launch {
-                withContext(Dispatchers.IO) { engine.clearCache() }
-                ChapterTranslation.get(context).forgetResults()
-                ReaderTranslation.onSettingsChanged()
-                toast(R.string.mihonai_cache_cleared)
-            }
-        },
-        headlineContent = { Text(stringResource(R.string.mihonai_clear_cache)) },
-        supportingContent = { Text(stringResource(R.string.mihonai_clear_cache_summary)) },
+        modifier = Modifier.clickable { context.startActivity(TranslatedActivity.newIntent(context)) },
+        headlineContent = { Text(stringResource(R.string.mihonai_translated)) },
+        supportingContent = { Text(stringResource(R.string.mihonai_translated_summary)) },
     )
 
     Text(

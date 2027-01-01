@@ -201,12 +201,16 @@ enum class PromptFormat(
         source: SourceLanguage,
     ): String
 
-    /** [source] 是原文的語言；只有提示裡要寫明語言的格式用得到。 */
+    /**
+     * [source] 是原文的語言；只有提示裡要寫明語言的格式用得到。
+     * [numbers]：每行前面加編號。平常照這個格式自己的習慣；行數對不回來要重翻時可以硬加（見 LocalLlm.translateBatch）。
+     */
     fun prompt(
         lines: List<String>,
         history: List<TranslatedLine>,
         terms: List<Term> = emptyList(),
         source: SourceLanguage = SourceLanguage.JAPANESE,
+        numbers: Boolean = numbered,
     ): String {
         // 原文裡就算出現像特殊標記的字，也不能變成模型的指令
         val clean = lines.map { it.replace(MARKER, "").replace(CLOUD_SPLIT, "") }.map { line ->
@@ -214,7 +218,7 @@ enum class PromptFormat(
         }
         val used = terms.filter { term -> lines.any { source.has(it, term.source) } }
             .map { Term(it.source.replace(MARKER, ""), it.target.replace(MARKER, "")) }
-        val text = if (numbered && lines.size > 1) {
+        val text = if (numbers && lines.size > 1) {
             clean.withIndex().joinToString("\n") { (i, line) -> "${i + 1}. $line" }
         } else {
             clean.joinToString("\n")
@@ -222,11 +226,11 @@ enum class PromptFormat(
         return compose(text, history, used, lines.size == 1, source)
     }
 
-    /** 模型的輸出 → 一行一句。對不回 [count] 句時回傳 null，呼叫端會改成一句一句翻。 */
-    fun parse(output: String, count: Int): List<String>? {
+    /** 模型的輸出 → 一行一句。對不回 [count] 句時回傳 null，呼叫端會重翻。[numbers] 要和 [prompt] 的一樣。 */
+    fun parse(output: String, count: Int, numbers: Boolean = numbered): List<String>? {
         val lines = output.replace(MARKER, "").lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (count == 1) return lines.takeIf { it.isNotEmpty() }
-        if (numbered) {
+        if (numbers) {
             val byNumber = lines.mapNotNull { line ->
                 NUMBER.find(line)?.let { it.groupValues[1].toInt() to line.substring(it.range.last + 1).trim() }
             }.toMap()

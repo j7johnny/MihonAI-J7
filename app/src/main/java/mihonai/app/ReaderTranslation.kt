@@ -488,6 +488,8 @@ object ReaderTranslation {
             if (image != null && translation != null) {
                 entry?.timing?.describe(translation, image.language)
                 noteSeams(page, translation)
+                // 記下這一話有這張圖，「已翻譯的內容」才能照漫畫、照章節整理
+                page.mangaId?.let { manga -> engine.store.note(page.chapter.chapter.id, manga, image.key) }
             }
             if (image == null || translation == null || translation.blocks.isEmpty()) {
                 synchronized(measurements) {
@@ -713,10 +715,16 @@ object ReaderTranslation {
      * 不在閱讀器裡的頁（整話翻譯）。沒有東西可翻（例如動畫圖片）時回傳 null。
      * 背景另外用 [repairInBackground] 補，不用等它補完才翻下一頁。
      */
-    suspend fun translateInBackground(page: ReaderPage, manga: Long, previous: PageTranslation?): PageTranslation? =
+    suspend fun translateInBackground(
+        page: ReaderPage,
+        manga: Long,
+        chapter: Long,
+        previous: PageTranslation?,
+    ): PageTranslation? =
         image(page, manga)?.let { image ->
             val timing = backgroundTiming(page)
             translate(image, manga, previous, timing, patient = { true }) {}?.also {
+                engine.store.note(chapter, manga, image.key)
                 var worked = false
                 timing.update { worked = pipelineStart != null }
                 if (!worked) {

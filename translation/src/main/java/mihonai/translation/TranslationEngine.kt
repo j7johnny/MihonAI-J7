@@ -157,52 +157,64 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         LocalLlm(CloudGenerator(config), PromptFormat.CLOUD).translate(listOf("こんにちは")).single()
             .ifBlank { throw CloudException("The server answered with nothing") }
 
+    /** 翻好的頁存在哪裡、有哪些（給整理的畫面用，也用來找一張圖以前翻過的結果）。 */
+    val store by lazy { TranslationStore(cacheDirectory) }
+
     /**
-     * 圖片內容＋模型決定快取的鑰匙：同一張圖不管從哪個來源、哪個章節打開都不用重翻。
-     * 現在的翻譯模型沒翻過這張圖、但別的翻譯模型翻過的話，用那一次的鑰匙：換了模型，之前翻好的頁
-     * （譯文、補好的背景、接縫）照樣看得到，只有沒翻過的頁用新模型翻。要全部用新模型重翻就清除翻譯快取。
-     * 其他選項（文字辨識、要不要翻畫面上的字）不一樣的不算，那些改了就是要重翻。
-     * [manga] 的對照表改過、舊的那份用不上了，也照現在的模型重翻。
+     * 圖片內容＋設定決定快取的鑰匙：同一張圖不管從哪個來源、哪個章節打開都不用重翻。
+     * 照現在的設定沒翻過這張圖、但以前用別的設定翻過的話（換了翻譯模型、文字辨識、要不要翻畫面上的字），
+     * 用最近那一次的鑰匙：改設定只影響之後翻的頁，翻好的頁（譯文、補好的背景、接縫）照樣看得到。
+     * 要照新的設定重翻，就到「已翻譯的內容」把舊的刪掉。原文的語言不一樣的不算，那是另一種翻法。
+     * [manga] 的對照表改過、舊的那份用不上了，就照現在的設定重翻。
      * 舊的那份一個字都沒翻的也不沿用：只翻日文的模型碰到整頁沒有假名會整頁跳過，換模型常常就是為了翻那些頁。
      */
     fun key(image: ByteArray, language: SourceLanguage, manga: Long? = null): String {
         val hash = MessageDigest.getInstance("SHA-256").digest(image).joinToString("") { "%02x".format(it) }
+        val current = "$hash-${setup(language)}"
         return slot(
-            setups(language).map { "$hash-$it" },
+            listOf(current) + store.keys(hash).filter { it != current && isCurrent(it, language) },
             savedAt = { key -> cacheFile(key).takeIf { it.exists() }?.lastModified() },
             usable = { cached(it, manga, language)?.blocks?.isNotEmpty() == true },
         )
     }
 
-    /** 原文是 [language] 時目前的模型組合。 */
-    fun setup(language: SourceLanguage): String = setups(language).first()
-
-    /** 和 [setup] 只差在翻譯模型的各種組合，第一個是現在的：這些翻出來的結果可以互相沿用（見 [key]）。 */
-    fun setups(language: SourceLanguage): List<String> = setups(language) { true }
+    /** 原文是 [language] 時目前的設定組合：翻出來的頁記在這個名字底下。 */
+    fun setup(language: SourceLanguage): String = setup(
+        settings.model(language).value.id,
+        settings.ocr(language).value,
+        rereadsVertical(language),
+        settings.skipArtwork.value,
+        language,
+    )
 
     /**
-     * 整話翻譯記下的組合在這裡面，那一話就算翻好了，不用再排。比 [setups] 少的是：
-     * 原文當成日文、之前用只翻日文的模型、現在換成也翻其他語言的模型。那些話裡整頁被跳過的頁要再看一次
+     * 整話翻譯記下的是 [setup] 這一組時，那一話算不算翻好了、不用再排：同一個語言翻的都算（翻好的頁會沿用，見 [key]）。
+     * 例外：原文當成日文、當時用只翻日文的模型、現在換成也翻其他語言的模型。那些話裡整頁被跳過的頁要再看一次
      * （翻過的頁照樣沿用，再排一次很快）。
      */
-    fun finishedSetups(language: SourceLanguage): List<String> {
-        val now = settings.model(language).value.format.japaneseOnly
-        return setups(language) { language != SourceLanguage.JAPANESE || !it.format.japaneseOnly || now }
+    fun isFinished(setup: String, language: SourceLanguage): Boolean {
+        val info = SetupInfo.parse(setup)?.takeIf { it.language == language && it.version == CACHE_VERSION }
+            ?: return false
+        val then = ModelCatalog.translators.firstOrNull { it.id == info.model }?.format?.japaneseOnly ?: false
+        return language != SourceLanguage.JAPANESE || !then || settings.model(language).value.format.japaneseOnly
     }
 
-    private fun setups(language: SourceLanguage, accepts: (LlmSpec) -> Boolean): List<String> =
-        (listOf(settings.model(language).value) + ModelCatalog.translators).distinctBy { it.id }.filter(accepts).map {
-            setup(it.id, settings.ocr(language).value, rereadsVertical(language), settings.skipArtwork.value, language)
-        }
+    /** 刪掉 [keys] 這幾頁翻好的結果，下次看到會重翻。 */
+    fun deleteTranslations(keys: Collection<String>) {
+        store.delete(keys)
+        readings.evictAll()
+    }
 
     private fun rereadsVertical(language: SourceLanguage) =
         settings.rereadVertical.value && settings.ocr(language).value == ModelCatalog.mlKitOcr
 
     /**
-     * [key] 還符合現在的設定；只有翻譯模型不同的也算（見 [key]）。
-     * 做到一半改了其他設定的話，結果是新舊混合的，不能存。
+     * [key] 是這個語言、這一版翻的：可以沿用，也可以把結果存在它底下（見 [key]）。
+     * 翻到一半換了原文的語言的話對不上，那種結果不存。
      */
-    private fun isCurrent(key: String, language: SourceLanguage) = setups(language).any { key.endsWith("-$it") }
+    private fun isCurrent(key: String, language: SourceLanguage) =
+        SetupInfo.parse(TranslationStore.setup(key))?.let { it.language == language && it.version == CACHE_VERSION } ==
+            true
 
     /** 翻好的結果。[manga] 的對照表改過、而且這一頁用得到的話，當作還沒翻。[language] 要和算 [key] 時用的一樣。 */
     fun cached(key: String, manga: Long?, language: SourceLanguage): PageTranslation? = try {
@@ -252,8 +264,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         timing: Timings.Record?,
         decode: () -> Bitmap?,
     ): Reading? {
-        // 選項改了，讀出來的分段會不同
-        val id = "$key-${settings.detectBubbles.value}"
+        // 選項改了，讀出來的東西會不同。鑰匙可能是沿用舊設定的（見 key），所以現在的設定另外寫進去
+        val id = "$key-${settings.detectBubbles.value}-${setup(language)}"
         readings[id]?.let { return it }
         return cpu.withLock {
             readings[id]?.let { return@withLock it }
@@ -663,7 +675,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     private fun asset(name: String) = context.assets.open("vision/$name").use { it.readBytes() }
 
     fun clearCache() {
-        cacheDirectory.listFiles()?.forEach { it.delete() }
+        store.clear()
         readings.evictAll()
     }
 
@@ -847,7 +859,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         // 先寫暫存檔再改名：寫到一半被關掉也不會留下壞掉的快取
         val temporary = File(cacheDirectory, "$key.tmp")
         temporary.writeText(json.encodeToString(PageTranslation.serializer(), translation))
-        temporary.renameTo(cacheFile(key))
+        if (temporary.renameTo(cacheFile(key))) store.saved(key)
     }
 
     private fun cacheFile(key: String) = File(cacheDirectory, "$key.json")

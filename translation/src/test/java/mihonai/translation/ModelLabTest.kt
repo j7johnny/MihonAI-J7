@@ -121,12 +121,82 @@ class ModelLabTest {
         targets.count { !copied(it) } / targets.size.toDouble() shouldBeGreaterThan 0.8
     }
 
-    private fun complete(model: File, prompt: String, maxTokens: Int, format: PromptFormat): String {
+    /** 漫畫裡常見、容易讓模型把行數弄錯的頁：一句話拆在好幾個對話框、很短的應聲、狀聲詞。 */
+    private val tricky = listOf(
+        listOf("あのさ", "昨日のことなんだけど", "別に怒ってるわけじゃ", "ないんだけどね", "ただ……", "ちゃんと説明してほしいなって", "思って"),
+        listOf("え？", "あ", "うそ", "……", "ちょっ", "待って", "ガタッ", "えええええ！？"),
+        listOf("くらえ！", "奥義", "紅蓮", "爆炎斬！！", "ぐあああああ", "馬鹿な……", "この俺が", "こんな小僧に……！"),
+        listOf(
+            "あれから三年の月日が流れ、王国はかつての平和を取り戻したかのように見えた",
+            "だが",
+            "それは偽りの平和に過ぎなかった",
+            "北の砦から届いた一通の手紙が",
+            "すべてを変えることになる",
+            "陛下！",
+            "大変です！",
+        ),
+        listOf(
+            "美咲ちゃん、おはよー", "おはよう", "今日の小テスト、勉強した？", "え、今日だっけ", "やばい",
+            "完全に忘れてた", "ノート見せて！", "しょうがないなあ", "ありがと〜！", "神！",
+        ),
+        listOf("第3話", "再会", "午前7時30分", "ピピピピ", "んー……", "あと5分", "お兄ちゃん！遅刻するよ！", "はっ！？", "やっべ！！"),
+        listOf("俺が言いたいのは", "つまり", "お前のことが", "その", "す", "好きだって", "ことだよ！！", "……えっ"),
+        listOf("はい", "うん", "そう"),
+    )
+
+    /**
+     * 行數對不回來有多常發生、是多了還是少了，以及加上編號能不能對回來。只量，不判定對錯；結果寫進 result.md。
+     * `MIHONAI_LAB_LINES` 有設才跑。
+     */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = ".+")
+    fun `measures how often the number of lines comes back wrong`() {
+        val spec = ModelCatalog.llms.single { it.id == System.getenv("MIHONAI_LAB_MODEL") }
+        val model = File(directory, spec.file.name)
+        ProcessBuilder("curl", "-sSfL", "-o", model.path, spec.file.url).inheritIO().start().waitFor() shouldBe 0
+        model.length() shouldBe spec.file.size
+
+        val history = listOf(
+            TranslatedLine("今日はいい天気だね", "今天天气真好呢"),
+            TranslatedLine("そうだね、散歩でも行こうか", "是啊，要不要去散个步"),
+            TranslatedLine("いいね！", "好啊！"),
+        )
+        val result = File(directory, "result.md")
+        result.writeText("### ${spec.name}：行數\n\n| 頁 | 種子 | 行數 | 原樣回來 | 加編號回來 | 加編號對得回 |\n|---|---|---|---|---|---|\n")
+        val details = StringBuilder()
+        var plainRight = 0
+        var numberedRight = 0
+        var runs = 0
+        for ((index, page) in tricky.withIndex()) {
+            for (seed in 1..2) {
+                val tokens = SourceLanguage.JAPANESE.maxTokens(page)
+                val plain = complete(model, spec.format.prompt(page, history), tokens, spec.format, seed)
+                val plainLines = plain.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                val numbered =
+                    complete(model, spec.format.prompt(page, history, numbers = true), tokens, spec.format, seed)
+                val numberedLines = numbered.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                val parsed = spec.format.parse(numbered, page.size, numbers = true)
+                runs++
+                if (plainLines.size == page.size) plainRight++
+                if (parsed != null) numberedRight++
+                result.appendText(
+                    "| ${index + 1} | $seed | ${page.size} | ${plainLines.size} | ${numberedLines.size} | ${parsed != null} |\n",
+                )
+                if (plainLines.size != page.size || parsed == null) {
+                    details.append("\n#### 第 ${index + 1} 頁、種子 $seed\n\n原文：\n\n```\n${page.joinToString("\n")}\n```\n")
+                    details.append("\n原樣：\n\n```\n$plain\n```\n\n加編號：\n\n```\n$numbered\n```\n")
+                }
+            }
+        }
+        result.appendText("\n$runs 次裡，原樣對得回 $plainRight 次，加編號對得回 $numberedRight 次\n$details")
+    }
+
+    private fun complete(model: File, prompt: String, maxTokens: Int, format: PromptFormat, seed: Int = 42): String {
         val input = File(directory, "prompt.txt").apply { writeText(prompt + "\n") } // -f 會去掉最後一個換行
         val process = ProcessBuilder(
             llama.path, "-m", model.path, "-f", input.path, "-n", "$maxTokens", "-c", "${LocalLlm.CONTEXT_SIZE}",
             "--temp", "${format.temperature}", "--top-k", "${format.topK}", "--top-p", "${format.topP}",
-            "--min-p", "0", "--repeat-penalty", "${format.repeatPenalty}", "--seed", "42",
+            "--min-p", "0", "--repeat-penalty", "${format.repeatPenalty}", "--seed", "$seed",
             "--no-display-prompt", "-no-cnv", "--simple-io",
         ).redirectError(File(directory, "llama.log")).start()
         process.outputStream.close()
