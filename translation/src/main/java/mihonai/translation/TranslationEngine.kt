@@ -199,6 +199,20 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         return language != SourceLanguage.JAPANESE || !then || settings.model(language).value.format.japaneseOnly
     }
 
+    /**
+     * [keys] 這幾頁讀到、而且翻了的原文，一頁一組。給人匯出去比較翻譯方式用（見「已翻譯的內容」的複製原文）。
+     * 模型照抄沒翻的（招牌、記號）和被跳過的狀聲詞不在裡面。
+     */
+    fun sourceLines(keys: Collection<String>): List<List<String>> = keys.mapNotNull { key ->
+        try {
+            json.decodeFromString<PageTranslation>(cacheFile(key).readText()).blocks.map { it.source }
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }.filter { it.isNotEmpty() }
+
     /** 刪掉 [keys] 這幾頁翻好的結果，下次看到會重翻。 */
     fun deleteTranslations(keys: Collection<String>) {
         store.delete(keys)

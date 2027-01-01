@@ -37,6 +37,8 @@
     <string name="mihonai_translated_by_manga">By manga</string>
     <string name="mihonai_translated_pages">%1$d pages · %2$s · last on %3$s</string>
     <string name="mihonai_translated_chapters">%1$d chapters</string>
+    <string name="mihonai_translated_copy">Copy source</string>
+    <string name="mihonai_translated_copied">Copied the source text of %1$d pages</string>
     <string name="mihonai_translated_current">The current settings</string>
     <string name="mihonai_translated_ocr">Text recognition: %1$s</string>
     <string name="mihonai_translated_plain">Sound effects left alone</string>

@@ -71,7 +71,7 @@ class ModelLabTest {
     )
 
     @Test
-    @DisabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = "lines|numbering")
+    @DisabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = "lines|numbering|numbering-real")
     fun `translates a page line by line`(): Unit = runBlocking {
         val spec = ModelCatalog.llms.single { it.id == System.getenv("MIHONAI_LAB_MODEL") }
         // 只會日翻中的模型不用試其他語言
@@ -196,10 +196,11 @@ class ModelLabTest {
     /**
      * 同一批台詞（[LabCorpus]）用兩種方式各翻一次，並排寫進 result.md，給人比品質：
      * 「現在」是 App 的做法（第一次照原樣，行數不對才加編號）；「編號」是一開始每行就加編號。
-     * 每一話各自帶著前一頁的譯文當前文，和實際閱讀時一樣。`MIHONAI_LAB_LINES=numbering` 才跑。
+     * 每一話各自帶著前一頁的譯文當前文，和實際閱讀時一樣。`MIHONAI_LAB_LINES=numbering` 翻自己寫的三話，
+     * `numbering-real` 翻真實漫畫的那一話。
      */
     @Test
-    @EnabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = "numbering")
+    @EnabledIfEnvironmentVariable(named = "MIHONAI_LAB_LINES", matches = "numbering|numbering-real")
     fun `compares numbering every line from the start`(): Unit = runBlocking {
         val spec = ModelCatalog.llms.single { it.id == System.getenv("MIHONAI_LAB_MODEL") }
         val model = File(directory, spec.file.name)
@@ -236,7 +237,9 @@ class ModelLabTest {
         result.writeText("### ${spec.name}：一開始就加編號\n\n")
         val rows = StringBuilder("| 話 | 頁 | 行 | 原文 | 現在 | 編號 |\n|---|---|---|---|---|---|\n")
         val totals = IntArray(4)
-        for (chapter in LabCorpus.chapters) {
+        // numbering-real：只翻真實漫畫的那一話；numbering：只翻自己寫的
+        val real = System.getenv("MIHONAI_LAB_LINES") == "numbering-real"
+        for (chapter in LabCorpus.chapters.filter { it.real == real }) {
             var current = emptyList<TranslatedLine>()
             var other = emptyList<TranslatedLine>()
             for ((index, page) in chapter.pages.withIndex()) {
@@ -262,7 +265,7 @@ class ModelLabTest {
                 }
             }
         }
-        val pages = LabCorpus.chapters.sumOf { it.pages.size }
+        val pages = LabCorpus.chapters.filter { it.real == real }.sumOf { it.pages.size }
         result.appendText("$pages 頁。現在的做法問了 ${totals[0]} 次、模型一共輸出 ${totals[1]} 個字；")
         result.appendText("一開始就加編號問了 ${totals[2]} 次、輸出 ${totals[3]} 個字。\n\n$rows")
     }

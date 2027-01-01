@@ -1,13 +1,17 @@
 package mihonai.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.text.format.DateFormat
 import android.text.format.Formatter
+import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.getSystemService
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.util.view.setComposeContent
@@ -210,7 +215,34 @@ private fun Translated(padding: PaddingValues) {
                         modifier = Modifier.padding(start = 16.dp),
                         headlineContent = { Text(chapter.name) },
                         supportingContent = { Text(summary(chapter.pages)) },
-                        trailingContent = { DeleteButton { deleting = chapter.name to chapter.pages } },
+                        trailingContent = {
+                            Row {
+                                // 把這一話讀到的原文複製出去（一頁一段、一行一個對話框），拿去比較翻譯方式用
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val pages = withContext(Dispatchers.IO) {
+                                                // 同一張圖翻過好幾次的只拿一份
+                                                engine.sourceLines(
+                                                    chapter.pages.entries.distinctBy {
+                                                        it.hash
+                                                    }.map { it.key },
+                                                )
+                                            }
+                                            val text = pages.joinToString("\n\n") { it.joinToString("\n") }
+                                            context.getSystemService<ClipboardManager>()!!
+                                                .setPrimaryClip(ClipData.newPlainText(chapter.name, text))
+                                            val message = context.getString(
+                                                R.string.mihonai_translated_copied,
+                                                pages.size,
+                                            )
+                                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                ) { Text(stringResource(R.string.mihonai_translated_copy)) }
+                                DeleteButton { deleting = chapter.name to chapter.pages }
+                            }
+                        },
                     )
                 }
             }
