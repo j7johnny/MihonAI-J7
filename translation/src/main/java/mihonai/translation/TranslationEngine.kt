@@ -141,26 +141,52 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
     fun isReady(language: SourceLanguage): Boolean = isSupported &&
         models.isInstalled(settings.ocr(language).value) && models.isInstalled(settings.model(language).value)
 
-    /** 圖片內容＋模型決定快取的鑰匙：同一張圖不管從哪個來源、哪個章節打開都不用重翻。 */
-    fun key(image: ByteArray, language: SourceLanguage): String {
+    /**
+     * 圖片內容＋模型決定快取的鑰匙：同一張圖不管從哪個來源、哪個章節打開都不用重翻。
+     * 現在的翻譯模型沒翻過這張圖、但別的翻譯模型翻過的話，用那一次的鑰匙：換了模型，之前翻好的頁
+     * （譯文、補好的背景、接縫）照樣看得到，只有沒翻過的頁用新模型翻。要全部用新模型重翻就清除翻譯快取。
+     * 其他選項（文字辨識、要不要翻畫面上的字）不一樣的不算，那些改了就是要重翻。
+     * [manga] 的對照表改過、舊的那份用不上了，也照現在的模型重翻。
+     * 舊的那份一個字都沒翻的也不沿用：只翻日文的模型碰到整頁沒有假名會整頁跳過，換模型常常就是為了翻那些頁。
+     */
+    fun key(image: ByteArray, language: SourceLanguage, manga: Long? = null): String {
         val hash = MessageDigest.getInstance("SHA-256").digest(image).joinToString("") { "%02x".format(it) }
-        return "$hash-${setup(language)}"
+        return slot(
+            setups(language).map { "$hash-$it" },
+            savedAt = { key -> cacheFile(key).takeIf { it.exists() }?.lastModified() },
+            usable = { cached(it, manga, language)?.blocks?.isNotEmpty() == true },
+        )
     }
 
-    /** 原文是 [language] 時目前的模型組合。換了就是不同的譯文，要重新翻。 */
-    fun setup(language: SourceLanguage): String = setup(
-        settings.model(language).value.id,
-        settings.ocr(language).value,
-        rereadsVertical(language),
-        settings.skipArtwork.value,
-        language,
-    )
+    /** 原文是 [language] 時目前的模型組合。 */
+    fun setup(language: SourceLanguage): String = setups(language).first()
+
+    /** 和 [setup] 只差在翻譯模型的各種組合，第一個是現在的：這些翻出來的結果可以互相沿用（見 [key]）。 */
+    fun setups(language: SourceLanguage): List<String> = setups(language) { true }
+
+    /**
+     * 整話翻譯記下的組合在這裡面，那一話就算翻好了，不用再排。比 [setups] 少的是：
+     * 原文當成日文、之前用只翻日文的模型、現在換成也翻其他語言的模型。那些話裡整頁被跳過的頁要再看一次
+     * （翻過的頁照樣沿用，再排一次很快）。
+     */
+    fun finishedSetups(language: SourceLanguage): List<String> {
+        val now = settings.model(language).value.format.japaneseOnly
+        return setups(language) { language != SourceLanguage.JAPANESE || !it.format.japaneseOnly || now }
+    }
+
+    private fun setups(language: SourceLanguage, accepts: (LlmSpec) -> Boolean): List<String> =
+        (listOf(settings.model(language).value) + ModelCatalog.llms).distinctBy { it.id }.filter(accepts).map {
+            setup(it.id, settings.ocr(language).value, rereadsVertical(language), settings.skipArtwork.value, language)
+        }
 
     private fun rereadsVertical(language: SourceLanguage) =
         settings.rereadVertical.value && settings.ocr(language).value == ModelCatalog.mlKitOcr
 
-    /** [key] 還符合現在的設定。做到一半改了設定的話，結果是新舊混合的，不能存。 */
-    private fun isCurrent(key: String, language: SourceLanguage) = key.endsWith("-${setup(language)}")
+    /**
+     * [key] 還符合現在的設定；只有翻譯模型不同的也算（見 [key]）。
+     * 做到一半改了其他設定的話，結果是新舊混合的，不能存。
+     */
+    private fun isCurrent(key: String, language: SourceLanguage) = setups(language).any { key.endsWith("-$it") }
 
     /** 翻好的結果。[manga] 的對照表改過、而且這一頁用得到的話，當作還沒翻。[language] 要和算 [key] 時用的一樣。 */
     fun cached(key: String, manga: Long?, language: SourceLanguage): PageTranslation? = try {
@@ -857,6 +883,19 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             // 日文也不寫。同一組模型翻別的語言時，接行的方式和提示都不一樣，要分開存
             val source = if (language == SourceLanguage.JAPANESE) "" else "-${language.code}"
             return "$model$reader$again$part$source-v$CACHE_VERSION"
+        }
+
+        /**
+         * 見 [TranslationEngine.key]。[keys] 的第一把是現在的設定，其餘只差在翻譯模型。
+         * 現在的翻過就用現在的；不然用其他裡面最近存的、而且還 [usable] 的那一把；都沒有就是現在的（等一下要翻）。
+         * [savedAt]：那把鑰匙的結果是什麼時候存的，沒有是 null。
+         */
+        internal fun slot(keys: List<String>, savedAt: (String) -> Long?, usable: (String) -> Boolean): String {
+            val current = keys.first()
+            if (savedAt(current) != null) return current
+            return keys.drop(1).mapNotNull { key -> savedAt(key)?.let { key to it } }
+                .sortedByDescending { it.second }
+                .firstOrNull { usable(it.first) }?.first ?: current
         }
 
         /** 大小對的話取出像素。不管對不對都回收：條漫的一張圖可以有上百 MB。 */

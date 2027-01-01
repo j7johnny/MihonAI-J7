@@ -65,6 +65,23 @@ class SourceLanguageTest {
     }
 
     @Test
+    fun `a page another model already translated keeps that translation`() {
+        val keys = listOf("now", "old", "older", "never")
+        fun slot(saved: Map<String, Long>, unusable: Set<String> = emptySet()) =
+            TranslationEngine.slot(keys, saved::get) { it !in unusable }
+
+        // 現在的模型翻過就用現在的，不管別的有多新
+        slot(mapOf("now" to 1, "old" to 9)) shouldBe "now"
+        // 沒翻過：用別的模型最近翻的那一次
+        slot(mapOf("old" to 5, "older" to 3)) shouldBe "old"
+        slot(mapOf("old" to 3, "older" to 5)) shouldBe "older"
+        // 那一次因為對照表改了用不上：再往前找，都不行就用現在的模型重翻
+        slot(mapOf("old" to 5, "older" to 3), unusable = setOf("old")) shouldBe "older"
+        slot(mapOf("old" to 5), unusable = setOf("old")) shouldBe "now"
+        slot(emptyMap()) shouldBe "now"
+    }
+
+    @Test
     fun `each language has its own models and never one that cannot handle it`() {
         // 日文的預設和以前一樣
         ModelCatalog.llm("").id shouldBe "galtransl-v4-4b"

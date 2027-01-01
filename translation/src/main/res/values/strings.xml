@@ -61,6 +61,10 @@
     <string name="mihonai_header_heat">Heat</string>
     <string name="mihonai_heat">When to slow down</string>
     <string name="mihonai_heat_summary">The battery is at %1$s°C now. Translation slows down and rests as the battery warms, and stops to cool when it is too hot. The page in front of you is never held back. Relaxed raises everything by 2 degrees, so the phone gets warmer. Whatever you set, translation always stops at 45°C.</string>
+    <string name="mihonai_heat_over_stop">That is already over the point where whole chapters stop (%1$s°C): they wait until the battery is down to %2$s°C.</string>
+    <string name="mihonai_heat_over_slow">That is already where whole chapters slow down (%1$s°C).</string>
+    <string name="mihonai_heat_over_read_stop">That is over the point where pages ahead stop while reading (%1$s°C): only the page in front of you is translated.</string>
+    <string name="mihonai_heat_charging">Charging: the battery runs warmer while it charges.</string>
     <string name="mihonai_heat_standard">Standard</string>
     <string name="mihonai_heat_relaxed">Relaxed</string>
     <string name="mihonai_heat_custom">Custom</string>
@@ -92,6 +96,7 @@
     <string name="mihonai_downloads_progress">Page %1$d of %2$d, %3$d chapters left</string>
     <string name="mihonai_downloads_waiting">%1$d chapters waiting</string>
     <string name="mihonai_downloads_cooling">Paused: the phone is hot</string>
+    <string name="mihonai_downloads_cooling_at">Paused: the battery is at %1$s°C and it goes on at %2$s°C</string>
     <string name="mihonai_not_ready">Download the text recognition and translation models for %1$s in the AI translation settings first</string>
     <string name="mihonai_channel">Translating downloaded chapters</string>
     <string name="mihonai_npu_problem">Partly on the processor: %1$s</string>

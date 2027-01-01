@@ -110,9 +110,9 @@ private fun DownloadedChapters(padding: PaddingValues) {
     }
     var expanded by rememberSaveable { mutableStateOf<Long?>(null) }
 
-    // 每個語言各有各的模型組合
-    val setups = SourceLanguage.entries.associateWith(engine::setup)
-    fun isDone(item: DownloadedManga, chapter: Chapter) = results[chapter.id] == setups[item.language]
+    // 每個語言各有各的模型組合；換翻譯模型之前翻好的也算翻好了（見 TranslationEngine.key）
+    val setups = SourceLanguage.entries.associateWith(engine::finishedSetups)
+    fun isDone(item: DownloadedManga, chapter: Chapter) = results[chapter.id] in setups.getValue(item.language)
 
     /** [chapters]：每部漫畫要翻哪幾話。模型還沒下載的語言不排，並告訴使用者是哪個語言。 */
     fun enqueue(items: List<DownloadedManga>, chapters: (DownloadedManga) -> List<Chapter> = { it.chapters }) {
@@ -194,7 +194,8 @@ private fun DownloadedChapters(padding: PaddingValues) {
                                 modifier = Modifier.padding(start = 16.dp),
                                 headlineContent = { Text(chapter.name) },
                                 supportingContent = if (
-                                    results[chapter.id] == ChapterTranslation.FAILED + setups[item.language]
+                                    setups.getValue(item.language)
+                                        .any { results[chapter.id] == ChapterTranslation.FAILED + it }
                                 ) {
                                     { Text(stringResource(R.string.mihonai_downloads_failed)) }
                                 } else {

@@ -73,7 +73,16 @@ interface ChapterTranslationGraph {
  */
 class ChapterTranslation private constructor(private val context: Context) {
 
-    data class Progress(val chapterId: Long, val title: String, val page: Int, val pages: Int, val cooling: Boolean)
+    /** [cooling]：太熱停下來了。這時 [celsius] 是電池現在幾度，[resumeAt] 是要降到幾度才繼續。 */
+    data class Progress(
+        val chapterId: Long,
+        val title: String,
+        val page: Int,
+        val pages: Int,
+        val cooling: Boolean,
+        val celsius: Float? = null,
+        val resumeAt: Float? = null,
+    )
 
     private val preferences = context.getSharedPreferences("mihonai_chapters", Context.MODE_PRIVATE)
     private val engine get() = ReaderTranslation.engine
@@ -237,7 +246,13 @@ class ChapterTranslation private constructor(private val context: Context) {
                     val waiting = launch {
                         do {
                             // 手機熱了先休息
-                            rested += heat.rest { _progress.value = progress.copy(cooling = true) }
+                            rested += heat.rest {
+                                _progress.value = progress.copy(
+                                    cooling = true,
+                                    celsius = heat.state.batteryC,
+                                    resumeAt = engine.settings.heat.value.background.resume,
+                                )
+                            }
                             _progress.value = progress
                             // 正在看漫畫的話，先把那邊眼前的頁翻完；那邊用的是別的翻譯模型就等到看完。
                             // 休息完才看：休息的那段時間讀者可能打開了閱讀器
@@ -385,8 +400,10 @@ class ChapterTranslationWorker(context: Context, parameters: WorkerParameters) :
     }
 }
 
-internal fun ChapterTranslation.Progress.describe(context: Context, queued: Int): String = if (cooling) {
-    context.getString(R.string.mihonai_downloads_cooling)
-} else {
-    context.getString(R.string.mihonai_downloads_progress, page, pages, queued)
+internal fun ChapterTranslation.Progress.describe(context: Context, queued: Int): String = when {
+    !cooling -> context.getString(R.string.mihonai_downloads_progress, page, pages, queued)
+    // 是電池溫度讓它停的才寫得出要等到幾度；系統自己說過熱的時候電池可能還沒那麼熱
+    celsius != null && resumeAt != null && celsius > resumeAt ->
+        context.getString(R.string.mihonai_downloads_cooling_at, degrees(celsius), degrees(resumeAt))
+    else -> context.getString(R.string.mihonai_downloads_cooling)
 }

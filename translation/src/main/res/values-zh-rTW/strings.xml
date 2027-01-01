@@ -61,6 +61,10 @@
     <string name="mihonai_header_heat">發熱</string>
     <string name="mihonai_heat">手機多熱才放慢</string>
     <string name="mihonai_heat_summary">電池現在 %1$s°C。翻譯時照電池溫度放慢、休息，太熱就停下來等降溫；你眼前那一頁不受限制，照樣馬上翻。放寬：全部高 2 度，手機會比較燙。不管怎麼調，電池到 45°C 一定停。</string>
+    <string name="mihonai_heat_over_stop">已經超過整話翻譯停下來的溫度（%1$s°C）：整話翻譯會等到降到 %2$s°C 才繼續。</string>
+    <string name="mihonai_heat_over_slow">已經到整話翻譯放慢的溫度（%1$s°C）。</string>
+    <string name="mihonai_heat_over_read_stop">已經超過閱讀時先翻後面幾頁停下來的溫度（%1$s°C）：閱讀時只翻你眼前那一頁。</string>
+    <string name="mihonai_heat_charging">正在充電：充電時電池本來就比較熱。</string>
     <string name="mihonai_heat_standard">標準</string>
     <string name="mihonai_heat_relaxed">放寬</string>
     <string name="mihonai_heat_custom">自訂</string>
@@ -92,6 +96,7 @@
     <string name="mihonai_downloads_progress">第 %1$d／%2$d 頁，還有 %3$d 話</string>
     <string name="mihonai_downloads_waiting">%1$d 話等待中</string>
     <string name="mihonai_downloads_cooling">手機太熱，暫停一下</string>
+    <string name="mihonai_downloads_cooling_at">手機太熱，暫停一下：電池現在 %1$s°C，降到 %2$s°C 繼續</string>
     <string name="mihonai_not_ready">請先到「AI 翻譯」設定下載%1$s用的文字辨識和翻譯模型</string>
     <string name="mihonai_channel">翻譯已下載的章節</string>
     <string name="mihonai_npu_problem">有一部分改用處理器：%1$s</string>

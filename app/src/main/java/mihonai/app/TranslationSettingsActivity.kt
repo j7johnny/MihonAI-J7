@@ -271,11 +271,37 @@ private fun TranslationSettings(language: SourceLanguage?) {
             delay(BATTERY_REFRESH_MS)
         }
     }
+    val charging by produceState(false) {
+        while (true) {
+            value = withContext(Dispatchers.IO) { engine.heat.charging() } == true
+            delay(BATTERY_REFRESH_MS)
+        }
+    }
+    // 現在的溫度已經過了哪些界線：界線調得比手機平常的溫度還低（例如邊充電）時，翻譯會一直等，要看得出來
+    // 整話翻譯停下來之後，要降到「繼續」的溫度才會動：還沒降到的這一段也是停著的
+    val progress by remember { ChapterTranslation.get(context) }.progress.collectAsState()
+    val cooling = progress?.cooling == true
+    val warnings = battery?.let { now ->
+        listOfNotNull(
+            when {
+                now >= heat.stop || (cooling && now > heat.resume) ->
+                    stringResource(R.string.mihonai_heat_over_stop, degrees(heat.stop), degrees(heat.resume))
+                now >= heat.slow -> stringResource(R.string.mihonai_heat_over_slow, degrees(heat.slow))
+                else -> null
+            },
+            stringResource(R.string.mihonai_heat_over_read_stop, degrees(heat.readStop))
+                .takeIf { now >= heat.readStop },
+            stringResource(R.string.mihonai_heat_charging).takeIf { charging && now >= heat.slow },
+        )
+    }.orEmpty()
     ListItem(
         headlineContent = { Text(stringResource(R.string.mihonai_heat)) },
         supportingContent = {
             Column {
                 Text(stringResource(R.string.mihonai_heat_summary, battery?.let(::degrees) ?: "–"))
+                for (warning in warnings) {
+                    Text(warning, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
+                }
                 Choices(HeatMode.entries, heatMode, { it.label }) { settings.setHeatMode(it) }
             }
         },
@@ -494,7 +520,7 @@ private fun <T> Choices(options: List<T>, selected: T, label: (T) -> Int, onSele
 private const val BATTERY_REFRESH_MS = 10_000L
 
 /** 溫度寫成 37 或 37.5。 */
-private fun degrees(celsius: Float): String =
+internal fun degrees(celsius: Float): String =
     if (celsius % 1f == 0f) celsius.toInt().toString() else "%.1f".format(celsius)
 
 private val HeatMode.label: Int

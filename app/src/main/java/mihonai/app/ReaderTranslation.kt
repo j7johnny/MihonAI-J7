@@ -245,7 +245,7 @@ object ReaderTranslation {
             val bytes = original().use { it.readBytes() }
             val translated = try {
                 val language = language(page.mangaId)
-                val key = engine.key(bytes, language)
+                val key = engine.key(bytes, language, page.mangaId)
                 versions[page] = engine.version(key)
                 engine.cached(key, page.mangaId, language)?.let { translation ->
                     val entry = measuring(page, key)
@@ -681,7 +681,7 @@ object ReaderTranslation {
     private suspend fun image(page: ReaderPage, manga: Long? = page.mangaId): Image? = withContext(Dispatchers.IO) {
         val bytes = bytes(page) ?: return@withContext null
         val language = language(manga)
-        Image(engine.key(bytes, language), bytes, language)
+        Image(engine.key(bytes, language, manga), bytes, language)
     }
 
     private fun bytes(page: ReaderPage): ByteArray? {
