@@ -88,6 +88,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - name: Get the pages
         run: |
+          sudo apt-get install -y -q fonts-nanum fonts-comic-neue fonts-dejavu-core > /dev/null
           pip install -q pillow
           python3 .github/mihonai/ocr_pages.py "$RUNNER_TEMP/ocr"
       - name: Read them
