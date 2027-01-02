@@ -164,13 +164,16 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
      * 圖片內容＋設定決定快取的鑰匙：同一張圖不管從哪個來源、哪個章節打開都不用重翻。
      * 照現在的設定沒翻過這張圖、但以前用別的設定翻過的話（換了翻譯模型、文字辨識、要不要翻畫面上的字），
      * 用最近那一次的鑰匙：改設定只影響之後翻的頁，翻好的頁（譯文、補好的背景、接縫）照樣看得到。
-     * 要照新的設定重翻，就到「已翻譯的內容」把舊的刪掉。原文的語言不一樣的不算，那是另一種翻法。
+     * 要照新的設定重翻，就到「已翻譯的內容」把舊的刪掉，或用 [fresh] 另外翻一份。原文的語言不一樣的不算，那是另一種翻法。
      * [manga] 的對照表改過、舊的那份用不上了，就照現在的設定重翻。
      * 舊的那份一個字都沒翻的也不沿用：只翻日文的模型碰到整頁沒有假名會整頁跳過，換模型常常就是為了翻那些頁。
+     * [fresh]：不沿用，一定是現在的設定的鑰匙（整話翻譯的「重翻」）。照它翻出來的是另外一份，舊的那份留著；
+     * 之後設定換到哪一組，看到的就是哪一組翻的。
      */
-    fun key(image: ByteArray, language: SourceLanguage, manga: Long? = null): String {
+    fun key(image: ByteArray, language: SourceLanguage, manga: Long? = null, fresh: Boolean = false): String {
         val hash = MessageDigest.getInstance("SHA-256").digest(image).joinToString("") { "%02x".format(it) }
         val current = "$hash-${setup(language)}"
+        if (fresh) return current
         return slot(
             listOf(current) + store.keys(hash).filter { it != current && isCurrent(it, language) },
             savedAt = { key -> cacheFile(key).takeIf { it.exists() }?.lastModified() },
@@ -197,6 +200,15 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
             ?: return false
         val then = ModelCatalog.translators.firstOrNull { it.id == info.model }?.format?.japaneseOnly ?: false
         return language != SourceLanguage.JAPANESE || !then || settings.model(language).value.format.japaneseOnly
+    }
+
+    /**
+     * [hashes] 這幾張圖（一話看過的）裡，有沒有照現在的設定沒翻過、沿用別的設定翻的那一份的（見 [key]）。
+     * 有的話那一話可以「重翻」：照現在的設定另外翻一份。
+     */
+    fun reusesOtherSetup(hashes: Collection<String>, language: SourceLanguage): Boolean {
+        val setup = setup(language)
+        return hashes.any { hash -> reuses("$hash-$setup", store.keys(hash).filter { isCurrent(it, language) }) }
     }
 
     /**
@@ -991,6 +1003,9 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 .sortedByDescending { it.second }
                 .firstOrNull { usable(it.first) }?.first ?: current
         }
+
+        /** 見 [reusesOtherSetup]。[keys]：一張圖用同一個語言翻過的每一把鑰匙；[current] 是現在的設定的那一把。 */
+        internal fun reuses(current: String, keys: List<String>): Boolean = keys.isNotEmpty() && current !in keys
 
         /** 大小對的話取出像素。不管對不對都回收：條漫的一張圖可以有上百 MB。 */
         private fun Bitmap.pixels(width: Int, height: Int): Pixels? =

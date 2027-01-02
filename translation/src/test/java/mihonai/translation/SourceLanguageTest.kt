@@ -107,6 +107,17 @@ class SourceLanguageTest {
     }
 
     @Test
+    fun `a chapter can be translated again only where it shows another setup's pages`() {
+        // 只有別的設定翻過：看到的是那一份，可以照現在的設定另外翻一份
+        TranslationEngine.reuses("now", listOf("old")) shouldBe true
+        TranslationEngine.reuses("now", listOf("old", "older")) shouldBe true
+        // 現在的設定翻過了（舊的那份還留著也一樣），或根本沒翻過：沒有東西要重翻
+        TranslationEngine.reuses("now", listOf("old", "now")) shouldBe false
+        TranslationEngine.reuses("now", listOf("now")) shouldBe false
+        TranslationEngine.reuses("now", emptyList()) shouldBe false
+    }
+
+    @Test
     fun `each language has its own models and never one that cannot handle it`() {
         // 日文的預設和以前一樣
         ModelCatalog.llm("").id shouldBe "galtransl-v4-4b"

@@ -115,6 +115,8 @@
     <string name="mihonai_downloads_start">Translate</string>
     <string name="mihonai_downloads_queued">Waiting</string>
     <string name="mihonai_downloads_done">Translated</string>
+    <string name="mihonai_downloads_redo">Translate again</string>
+    <string name="mihonai_downloads_other_setup">Translated with another model or other settings. Translating again adds a version made with the current settings and keeps the old one</string>
     <string name="mihonai_downloads_failed">Some pages failed</string>
     <string name="mihonai_downloads_progress">Page %1$d of %2$d, %3$d chapters left</string>
     <string name="mihonai_downloads_waiting">%1$d chapters waiting</string>

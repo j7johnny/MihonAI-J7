@@ -116,16 +116,34 @@ class ChapterTranslation private constructor(private val context: Context) {
     )
     val results: StateFlow<Map<Long, String>> = _results.asStateFlow()
 
-    fun enqueue(chapterIds: Collection<Long>) {
+    /**
+     * 要「重翻」的章節：別的設定翻好的頁不沿用，照現在的設定另外翻一份，舊的那份留著
+     * （之後設定換到哪一組，看到的就是哪一組翻的）。和佇列一樣存在手機裡；整話翻完或被取消才拿掉。
+     * 有頁面沒翻成功的留著：再按一次「翻譯」時，那幾頁才不會拿舊的那份來充數。
+     */
+    private val redoing = MutableStateFlow(
+        preferences.getString(KEY_REDO, "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }.toSet(),
+    )
+
+    /** [redo]：重翻，見 [redoing]。 */
+    fun enqueue(chapterIds: Collection<Long>, redo: Boolean = false) {
         if (chapterIds.isEmpty()) return
+        // 先記再進佇列：正在跑的那一邊一看到這一話，就已經知道要重翻
+        if (redo) setRedo { it + chapterIds }
         setQueue { queue -> queue + chapterIds.filter { it !in queue } }
         // 接在正在執行的後面：剛好翻完最後一話時加進來的也不會漏掉
         start(ExistingWorkPolicy.APPEND_OR_REPLACE)
     }
 
-    fun cancel(chapterId: Long) = setQueue { it - chapterId }
+    fun cancel(chapterId: Long) {
+        setQueue { it - chapterId }
+        setRedo { it - chapterId }
+    }
 
-    fun cancelAll() = setQueue { emptyList() }
+    fun cancelAll() {
+        setQueue { emptyList() }
+        setRedo { emptySet() }
+    }
 
     fun forgetResults() {
         preferences.edit { _results.value.keys.forEach { remove("$KEY_RESULT$it") } }
@@ -166,6 +184,12 @@ class ChapterTranslation private constructor(private val context: Context) {
         preferences.edit { putString(KEY_QUEUE, _queue.value.joinToString(",")) }
     }
 
+    private fun setRedo(change: (Set<Long>) -> Set<Long>) {
+        if (change(redoing.value) == redoing.value) return
+        redoing.update(change)
+        preferences.edit { putString(KEY_REDO, redoing.value.joinToString(",")) }
+    }
+
     private fun setResult(chapterId: Long, result: String) {
         _results.update { it + (chapterId to result) }
         preferences.edit { putString("$KEY_RESULT$chapterId", result) }
@@ -198,6 +222,8 @@ class ChapterTranslation private constructor(private val context: Context) {
                 if (chapterId in _queue.value) {
                     if (complete != null) setResult(chapterId, if (complete) setup else "$FAILED$setup")
                     setQueue { it - chapterId }
+                    // 有頁面沒翻成功的還記著要重翻（見 [redoing]）
+                    if (complete != false) setRedo { it - chapterId }
                 }
             }
         } finally {
@@ -304,10 +330,12 @@ class ChapterTranslation private constructor(private val context: Context) {
                 ReaderTranslation.restedInBackground(page, rested)
                 val started = SystemClock.elapsedRealtime()
 
+                // 每一頁都看一次：正在翻的這一話也可能翻到一半才被要求重翻
+                val fresh = chapterId in redoing.value
                 val next = pages.getOrNull(index + 1)
                 val reading = launch {
                     try {
-                        if (next != null) ReaderTranslation.readInBackground(next, manga)
+                        if (next != null) ReaderTranslation.readInBackground(next, manga, fresh)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -318,7 +346,8 @@ class ChapterTranslation private constructor(private val context: Context) {
                 attempt(page) {
                     val before = previous
                     val above = translated
-                    val translation = ReaderTranslation.translateInBackground(page, manga, chapterId, recent.toList())
+                    val translation =
+                        ReaderTranslation.translateInBackground(page, manga, chapterId, recent.toList(), fresh)
                     previous = translation
                     if (translation != null) {
                         recent += translation
@@ -364,6 +393,7 @@ class ChapterTranslation private constructor(private val context: Context) {
         const val FAILED = "!"
         private const val WORK_NAME = "MihonAIChapterTranslation"
         private const val KEY_QUEUE = "queue"
+        private const val KEY_REDO = "redo"
         private const val KEY_RESULT = "chapter_"
         private const val MAX_REPAIRS = 2
 

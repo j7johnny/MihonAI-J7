@@ -120,10 +120,42 @@ private fun DownloadedChapters(padding: PaddingValues) {
         ?.takeIf { it.startsWith(ChapterTranslation.FAILED) }
         ?.let { engine.isFinished(it.removePrefix(ChapterTranslation.FAILED), item.language) } == true
 
-    /** [chapters]：每部漫畫要翻哪幾話。模型還沒下載的語言不排，並告訴使用者是哪個語言。 */
-    fun enqueue(items: List<DownloadedManga>, chapters: (DownloadedManga) -> List<Chapter> = { it.chapters }) {
+    // 每一話看過的圖裡，有沒有沿用別的設定翻的那一份（見 TranslationEngine.key）。沒記過看了哪些圖的章節不在裡面
+    // 佇列一變（排進去、翻完一話）就重新查：重翻完那一話記下的設定可能和原來一樣，results 不會變
+    val reused by produceState(emptyMap<Long, Boolean>(), library, results, queue) {
+        value = withContext(Dispatchers.IO) {
+            val seen = engine.store.chapters()
+            library.orEmpty().flatMap { item ->
+                item.chapters.mapNotNull { chapter ->
+                    seen[chapter.id]?.let { chapter.id to engine.reusesOtherSetup(it.hashes, item.language) }
+                }
+            }.toMap()
+        }
+    }
+
+    /**
+     * 翻好了，但看到的是別的設定翻的：可以照現在的設定另外翻一份（舊的留著，設定換回去就看到舊的）。
+     * 整話翻譯當時記下的設定和現在的不一樣也算：「哪一話有哪些圖」的紀錄可能不全
+     * （有這份紀錄之前翻的章節，重翻到一半取消的話只記到翻過的那幾頁）。這樣偶爾會多出一個其實不用翻的「重翻」
+     * （兩份都有、設定換回舊的那一組時），按了馬上就好。
+     */
+    fun canRedo(item: DownloadedManga, chapter: Chapter) = isDone(item, chapter) &&
+        (reused[chapter.id] == true || results[chapter.id] != engine.setup(item.language))
+
+    /**
+     * [chapters]：每部漫畫要翻哪幾話。模型還沒下載的語言不排，並告訴使用者是哪個語言。
+     * [redo]：翻好的也排，而且不沿用別的設定翻的那一份。
+     */
+    fun enqueue(
+        items: List<DownloadedManga>,
+        redo: Boolean = false,
+        chapters: (DownloadedManga) -> List<Chapter> = { it.chapters },
+    ) {
         val (ready, missing) = items.partition { engine.isReady(it.language) }
-        translation.enqueue(ready.flatMap { item -> chapters(item).filterNot { isDone(item, it) }.map { it.id } })
+        translation.enqueue(
+            ready.flatMap { item -> chapters(item).filter { redo || !isDone(item, it) }.map { it.id } },
+            redo,
+        )
         val languages = missing.map { context.getString(it.language.label) }.distinct()
         if (languages.isNotEmpty()) {
             val message = context.getString(R.string.mihonai_not_ready, languages.joinToString("、"))
@@ -206,13 +238,19 @@ private fun DownloadedChapters(padding: PaddingValues) {
                     }
                     if (expanded == item.manga.id) {
                         items(item.chapters, key = { "chapter-${it.id}" }) { chapter ->
+                            val waiting = chapter.id == progress?.chapterId || chapter.id in queue
+                            val redo = !waiting && canRedo(item, chapter)
                             ListItem(
                                 modifier = Modifier.padding(start = 16.dp),
                                 headlineContent = { Text(chapter.name) },
-                                supportingContent = if (isFailed(item, chapter)) {
-                                    { Text(stringResource(R.string.mihonai_downloads_failed)) }
-                                } else {
-                                    null
+                                supportingContent = when {
+                                    isFailed(item, chapter) -> {
+                                        { Text(stringResource(R.string.mihonai_downloads_failed)) }
+                                    }
+                                    redo -> {
+                                        { Text(stringResource(R.string.mihonai_downloads_other_setup)) }
+                                    }
+                                    else -> null
                                 },
                                 trailingContent = {
                                     when {
@@ -222,6 +260,9 @@ private fun DownloadedChapters(padding: PaddingValues) {
                                             TextButton(onClick = { translation.cancel(chapter.id) }) {
                                                 Text(stringResource(R.string.mihonai_downloads_queued))
                                             }
+                                        redo -> TextButton(
+                                            onClick = { enqueue(listOf(item), redo = true) { listOf(chapter) } },
+                                        ) { Text(stringResource(R.string.mihonai_downloads_redo)) }
                                         isDone(item, chapter) ->
                                             Text(stringResource(R.string.mihonai_downloads_done))
                                         else -> TextButton(onClick = { enqueue(listOf(item)) { listOf(chapter) } }) {

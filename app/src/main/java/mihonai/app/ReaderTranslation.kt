@@ -688,12 +688,16 @@ object ReaderTranslation {
     /** 原圖、它的原文語言和在快取裡的鑰匙。 */
     private class Image(val key: String, val bytes: ByteArray, val language: SourceLanguage)
 
-    /** [manga]：不在閱讀器裡的頁不知道自己是哪一部漫畫的，要由呼叫端給。 */
-    private suspend fun image(page: ReaderPage, manga: Long? = page.mangaId): Image? = withContext(Dispatchers.IO) {
-        val bytes = bytes(page) ?: return@withContext null
-        val language = language(manga)
-        Image(engine.key(bytes, language, manga), bytes, language)
-    }
+    /**
+     * [manga]：不在閱讀器裡的頁不知道自己是哪一部漫畫的，要由呼叫端給。
+     * [fresh]：不沿用別的設定翻好的那一份（見 [TranslationEngine.key]）。
+     */
+    private suspend fun image(page: ReaderPage, manga: Long? = page.mangaId, fresh: Boolean = false): Image? =
+        withContext(Dispatchers.IO) {
+            val bytes = bytes(page) ?: return@withContext null
+            val language = language(manga)
+            Image(engine.key(bytes, language, manga, fresh), bytes, language)
+        }
 
     private fun bytes(page: ReaderPage): ByteArray? {
         val stream = page.stream ?: return null
@@ -722,14 +726,16 @@ object ReaderTranslation {
     /**
      * 不在閱讀器裡的頁（整話翻譯）。沒有東西可翻（例如動畫圖片）時回傳 null。
      * 背景另外用 [repairInBackground] 補，不用等它補完才翻下一頁。
+     * [fresh]：重翻。別的設定翻好的那一份不沿用，照現在的設定另外翻一份；翻好之後其他地方拿到的就是新的這一份。
      */
     suspend fun translateInBackground(
         page: ReaderPage,
         manga: Long,
         chapter: Long,
         previous: List<PageTranslation>,
+        fresh: Boolean = false,
     ): PageTranslation? =
-        image(page, manga)?.let { image ->
+        image(page, manga, fresh)?.let { image ->
             val timing = backgroundTiming(page)
             translate(image, manga, previous, timing, patient = { true }) {}?.also {
                 engine.store.note(chapter, manga, image.key)
@@ -775,9 +781,10 @@ object ReaderTranslation {
         if (ms > 0) backgroundTiming(page).update { restMs += ms }
     }
 
-    suspend fun readInBackground(page: ReaderPage, manga: Long) {
+    /** [fresh] 要和之後翻這一頁時一樣（見 [translateInBackground]）：讀好的字是照鑰匙記的。 */
+    suspend fun readInBackground(page: ReaderPage, manga: Long, fresh: Boolean = false) {
         if (!engine.canReadAhead(language(manga))) return
-        val image = image(page, manga) ?: return
+        val image = image(page, manga, fresh) ?: return
         if (cached(image, manga) == null) read(image, backgroundTiming(page))
     }
 
