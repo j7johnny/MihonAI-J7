@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       lab:
-        description: 不跑每個模型，只用 GalTransl 做一個實驗：lines 量行數對不回來時要問幾次，numbering 比較一開始就加編號的譯文
+        description: 不跑每個模型，只做一個實驗：lines 量行數對不回來時要問幾次，numbering 比較一開始就加編號的譯文，ocr 量文字辨識和條漫的接縫
         type: choice
         default: none
         options:
@@ -15,6 +15,7 @@ on:
           - numbering-real
           - retry
           - pages
+          - ocr
 
 permissions:
   contents: read
@@ -71,6 +72,39 @@ jobs:
           name: blackjack-pages
           path: ${{ runner.temp }}/pages
           retention-days: 1
+
+  # 文字辨識和條漫接縫（OcrLabTest）：日文、韓文、英文的頁面各用讀得懂它的模型讀一次，和正確文字比。
+  # 頁面是 Pepper&Carrot（David Revoy，CC BY 4.0），執行時才下載。
+  ocr:
+    if: ${{ inputs.lab == 'ocr' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          java-version-file: .github/.java-version
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Get the pages
+        run: |
+          pip install -q pillow
+          python3 .github/mihonai/ocr_pages.py "$RUNNER_TEMP/ocr"
+      - name: Read them
+        env:
+          MIHONAI_LAB_OCR: ${{ runner.temp }}/ocr
+        run: ./gradlew :translation:testDebugUnitTest --tests '*OcrLabTest*'
+      - name: Score
+        if: always()
+        run: python3 .github/mihonai/ocr_score.py "$RUNNER_TEMP/ocr" | tee "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ocr-results
+          path: |
+            ${{ runner.temp }}/ocr/ocr
+            ${{ runner.temp }}/ocr/truth.json
+          retention-days: 7
 
   model:
     if: ${{ inputs.lab == 'none' }}

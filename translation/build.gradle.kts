@@ -65,6 +65,8 @@ android {
 
     // 單元測試裡的 Log 等 Android 方法什麼都不做就好
     testOptions.unitTests.isReturnDefaultValues = true
+    // 實驗讀的是上萬像素高的條漫，預設的記憶體不夠
+    if (System.getenv("MIHONAI_LAB_OCR") != null) testOptions.unitTests.all { it.maxHeapSize = "3g" }
 }
 
 androidComponents {
@@ -97,6 +99,10 @@ dependencies {
 
     testImplementation(libs.bundles.test)
     testRuntimeOnly(libs.junit.platform.launcher)
+    // OcrLabTest 要在電腦上執行辨識模型（App 裡的是 Android 版）。平常的測試用不到，不下載
+    if (System.getenv("MIHONAI_LAB_OCR") != null) {
+        testRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:$onnxRuntimeVersion")
+    }
 }
 
 /** 從 AAR 取出 classes.jar，去掉連網回傳使用統計的類別。 */
