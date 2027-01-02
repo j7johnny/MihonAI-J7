@@ -64,8 +64,8 @@ internal object CutText {
         if (gap > size / 2) return false
         val bubble = block.bubble ?: return false
         // 對話框的偵測框沒有文字的準，放寬一點
-        val gap = if (atTop) bubble.top else image.height - bubble.bottom
-        return gap <= max(TOUCH, size / 2) && isOpen(image, block.box, atTop, background)
+        val margin = if (atTop) bubble.top else image.height - bubble.bottom
+        return margin <= max(TOUCH, size / 2) && isOpen(image, block.box, atTop, background)
     }
 
     /**
