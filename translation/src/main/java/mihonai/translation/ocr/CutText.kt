@@ -15,7 +15,9 @@ import kotlin.math.min
  *
  * 字只是靠近邊緣不算（偵測框本來就比字大一圈、又被限制在圖裡，一般漫畫的旁白也常貼著頁緣），要有下面其中一種證據：
  * 1. 筆畫真的碰到最邊緣那一列；
- * 2. 字就在邊緣旁邊，而它的對話框到邊緣都沒有封口（剛好切在兩行字、兩個字中間）。
+ * 2. 這塊字和邊緣之間有一排被切斷的筆畫：切口穿過下一行字的中間，那半行矮到偵測不到，這塊字看起來是完整的
+ *    （用真的條漫切出來量，被切到的句子有一半是這種）；
+ * 3. 字就在邊緣旁邊，而它的對話框到邊緣都沒有封口（剛好切在兩行字、兩個字中間）。
  *    一般漫畫裡對話框被頁緣切掉、字又貼著頁緣時也會符合，所以這只是「可能」，接不接得上由 Seam 再確認。
  *
  * 只看底色乾淨的字：畫在圖畫上的字分不出邊緣那些點是筆畫還是圖畫。
@@ -34,6 +36,12 @@ internal object CutText {
     /** 字和邊緣之間有這麼大比例是底色，才算對話框沒有封口。 */
     private const val OPEN_RATIO = 0.8f
 
+    /** 字離邊緣不到這麼多行高，中間才可能是被切掉一半的一行。 */
+    private const val HALF_LINE = 1.3f
+
+    /** 邊緣那一列至少有這麼多筆被切斷的筆畫才算一行字：對話框的框線穿過邊緣只有一兩處。 */
+    private const val MIN_STROKES = 4
+
     /** 被上緣、下緣切到的每一塊字的範圍（[TextBlock.box]）。 */
     class Found(val top: List<Box>, val bottom: List<Box>)
 
@@ -44,13 +52,16 @@ internal object CutText {
 
     private fun isCut(image: Pixels, block: TextBlock, atTop: Boolean): Boolean {
         val size = glyphSize(block)
-        if ((if (atTop) block.box.top else image.height - block.box.bottom) > size / 2) return false
+        val gap = if (atTop) block.box.top else image.height - block.box.bottom
+        if (gap > size * HALF_LINE) return false
         val background = background(image, block, size) ?: return false
         if (!PageEraser.isFlat(image, block.corners, background)) return false
 
         val touching = block.lines.filter { (if (atTop) it.box.top else image.height - it.box.bottom) <= TOUCH }
         if (touching.any { hasInk(image, it.box, atTop, background) }) return true
+        if (hasCutLine(image, block.box, size, atTop, background)) return true
 
+        if (gap > size / 2) return false
         val bubble = block.bubble ?: return false
         // 對話框的偵測框沒有文字的準，放寬一點
         val gap = if (atTop) bubble.top else image.height - bubble.bottom
@@ -74,6 +85,44 @@ internal object CutText {
         if (listOf(left - 1, right).any { it in 0 until image.width && isInk(it, edge) }) return false
         val ink = (left until right).count { x -> isInk(x, edge) && isInk(x, inner) && !isInk(x, beyond) }
         return ink >= MIN_INK && ink < (right - left) * MAX_INK_RATIO
+    }
+
+    /**
+     * 這塊字和邊緣之間有被切掉一半的一行字：最邊緣那一列（連著裡面那一列）有一排被切斷的筆畫。
+     * 不是的：中間隔著一條橫線（對話框在這張圖裡封口了，邊緣的是外面的圖畫）；很寬的一段、或一路連到這塊字的範圍外面
+     * （沿著邊緣的框線、從旁邊伸進來的圖畫）；只有一兩處（對話框的框線穿過邊緣）。
+     */
+    private fun hasCutLine(image: Pixels, text: Box, size: Int, atTop: Boolean, background: Int): Boolean {
+        val box = text.clip(image.width, image.height)
+        val left = max(0, box.left - size / 2)
+        val right = min(image.width, box.right + size / 2)
+        fun isInk(x: Int, y: Int) = !PageEraser.near(image.argb[y * image.width + x], background)
+
+        /** 這一列在 [from] 到 [to] 之間，每一段連著的筆畫：(從哪裡, 到哪裡)。 */
+        fun runs(from: Int, to: Int, ink: (Int) -> Boolean): List<Pair<Int, Int>> {
+            val found = ArrayList<Pair<Int, Int>>()
+            var start = -1
+            for (x in from..to) {
+                val on = x < to && ink(x)
+                if (on && start < 0) start = x
+                if (!on && start >= 0) {
+                    found += start to x
+                    start = -1
+                }
+            }
+            return found
+        }
+
+        val between = if (atTop) 0 until box.top else box.bottom until image.height
+        val closed = between.any { y ->
+            runs(box.left, box.right) { isInk(it, y) }.any { (from, to) -> to - from > size * 2 }
+        }
+        if (closed) return false
+        val edge = if (atTop) 0 else image.height - 1
+        val inner = (if (atTop) 1 else image.height - 2).coerceIn(0, image.height - 1)
+        val strokes = runs(left, right) { isInk(it, edge) && isInk(it, inner) }
+            .count { (from, to) -> from > left && to < right && to - from <= size }
+        return strokes >= MIN_STROKES
     }
 
     /** 從字到邊緣，一欄一欄看過去都是底色：中間沒有框線擋著。偵測框貼著邊緣時也要看最邊緣那幾列，框線可能就畫在那裡。 */

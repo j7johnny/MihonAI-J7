@@ -110,6 +110,59 @@ class CutTextTest {
         CutText.find(roomy, listOf(column(150, 228, bubble))).isEmpty() shouldBe true
     }
 
+    /** 橫排的一行字：x 64～135，一筆一筆直的，從第 [top] 列起 20 列高（超出圖片的就是被切掉）。 */
+    private fun isWord(x: Int, y: Int, top: Int) = x in 64..135 && (x - 64) % 8 < 3 && y in top until top + 20
+
+    /** 幾行偵測到的橫排字合成的一塊。 */
+    private fun rows(vararg tops: Int) = TextBlock(
+        tops.map { top ->
+            val box = TextBox(
+                floatArrayOf(60f, 140f, 140f, 60f),
+                floatArrayOf(top - 4f, top - 4f, top + 24f, top + 24f),
+                1f,
+            )
+            OcrLine("字", box, 1f, false)
+        },
+    )
+
+    @Test
+    fun `a line cut in half below complete lines marks the block`() {
+        // 第三行只看得到上面 12 列，矮到偵測不到：前兩行看起來是完整的一句
+        val page = image { x, y -> if (isWord(x, y, 234) || isWord(x, y, 260) || isWord(x, y, 288)) black else white }
+        val block = rows(234, 260)
+
+        CutText.find(page, listOf(block)).bottom shouldContainExactly listOf(block.box)
+
+        // 上緣也一樣：第一行只剩下面 12 列
+        val below = image { x, y -> if (isWord(x, y, -8) || isWord(x, y, 18) || isWord(x, y, 44)) black else white }
+        val rest = rows(18, 44)
+        CutText.find(below, listOf(rest)).top shouldContainExactly listOf(rest.box)
+
+        // 隔了一整行以上的空白：下面那些筆畫不是這句話的下一行
+        val far = image { x, y -> if (isWord(x, y, 200) || isWord(x, y, 226) || isWord(x, y, 288)) black else white }
+        CutText.find(far, listOf(rows(200, 226))).isEmpty() shouldBe true
+    }
+
+    @Test
+    fun `the outline of a bubble crossing the edge is not a cut line`() {
+        // 對話框的下半被切掉，框線在字的下面穿過邊緣兩次
+        val page = image { x, y ->
+            if (isWord(x, y, 234) || isWord(x, y, 260) || (y >= 286 && (x in 70..72 || x in 128..130))) black else white
+        }
+
+        CutText.find(page, listOf(rows(234, 260))).isEmpty() shouldBe true
+    }
+
+    @Test
+    fun `artwork below a bubble that closes on this page is not a cut line`() {
+        // 對話框在第 288 列封口，再下面是圖畫的線條，一路畫到邊緣
+        val page = image { x, y ->
+            if (isWord(x, y, 234) || isWord(x, y, 260) || y == 288 || (y >= 292 && x % 6 < 2)) black else white
+        }
+
+        CutText.find(page, listOf(rows(234, 260))).isEmpty() shouldBe true
+    }
+
     @Test
     fun `complete text in a bubble clipped by the page edge looks the same and is only marked`() {
         // 一般漫畫也有這種：對話框被頁緣切掉、字貼著頁緣。這裡分不出來，所以只是記下來；
