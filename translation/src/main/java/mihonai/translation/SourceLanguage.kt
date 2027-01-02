@@ -31,20 +31,38 @@ enum class SourceLanguage(
     }
 
     /**
-     * [text] 看起來是狀聲詞（ドドド、ガタッ、ざわざわ）而不是一句話。只用來決定畫在圖上的字要不要留著不翻，
-     * 所以寧可少認：有漢字的、長的都當成話（畫在圖上的旁白、說明要照常翻）。
+     * [text] 看起來是狀聲詞（ドドド、ガタッ、ざわざわ）而不是一句話。用來決定畫在圖上的字要不要留著不翻，
+     * 以及能不能查內建的狀聲詞字典（見 [SoundEffects.common]），所以寧可少認：有漢字的、長的都當成話（畫在圖上的旁白、說明要照常翻）。
+     * 長的只有一種例外：拉長的狀聲詞（見 [isStretched]）。
      * 韓文、英文沒有這麼好認，只看是不是沒有空格的短短一個詞。
      */
     fun isSoundEffect(text: String): Boolean {
         if (this != JAPANESE) return text.none { it.isWhitespace() } && text.count { it.isLetter() } in 1..SOUND_LETTERS
         if (text.any { it in '\u4E00'..'\u9FFF' || it in '\u3400'..'\u4DBF' }) return false
         val kana = text.filter { it in '\u3041'..'\u3096' || it in '\u30A1'..'\u30FA' }
-        if (kana.isEmpty() || kana.length > SOUND_LETTERS) return false
+        if (kana.isEmpty()) return false
+        if (kana.length > SOUND_LETTERS) return kana.length <= LONG_SOUND_LETTERS && isStretched(text, kana)
         // 全是片假名的多半是效果音
         if (kana.all { it in '\u30A1'..'\u30FA' }) return true
         // 平假名：同一段重複（ざわざわ、ふふふ），或很短又用促音、長音收尾（ぐっ、じーっ）
         val ending = text.trimEnd { !it.isLetter() }.lastOrNull()
         return REPEATED.containsMatchIn(kana) || (kana.length <= 3 && (ending == 'っ' || ending == 'ー'))
+    }
+
+    /**
+     * 很長、但只是拉長的狀聲詞：一兩個假名從頭重複到尾（ゴゴゴゴゴゴゴゴゴ、ザワザワザワザワザワ），
+     * 或短短的開頭後面拖著同一個假名（ズガァァァァァァァン、うおおおおおおお）。
+     * 開頭長的是拉長尾音的一句話（たすけてえええええ、ダレカタスケテェェェ），有逗號句號的也是（いたい、いたい、いたい）。
+     */
+    private fun isStretched(text: String, kana: String): Boolean {
+        if (text.any { it in CLAUSE_MARKS }) return false
+        // 小的母音當成大的（ァァァ 和 アアア 一樣是拉長）；結尾的促音、ん不算
+        val plain = kana.map { SMALL_VOWELS.indexOf(it).let { index -> if (index >= 0) VOWELS[index] else it } }
+            .joinToString("").trimEnd('っ', 'ッ', 'ん', 'ン')
+        if (REPEATED_WHOLE.matches(plain)) return true
+        if (!TRIPLE.containsMatchIn(plain)) return false
+        val katakana = plain.all { it in '\u30A1'..'\u30FA' }
+        return SAME.replace(plain, "$1").length <= if (katakana) LONG_KATAKANA_STEM else LONG_HIRAGANA_STEM
     }
 
     /** 一塊字裡的幾行接成一句。 */
@@ -95,6 +113,19 @@ enum class SourceLanguage(
     companion object {
         /** 狀聲詞最多這麼多個字母（假名）；更長的當成一句話。 */
         private const val SOUND_LETTERS = 8
+
+        /** 更長的要是拉長的才算狀聲詞（見 [isStretched]），而且最多這麼長。 */
+        private const val LONG_SOUND_LETTERS = 40
+
+        /** 拉長的狀聲詞，連著的同一個假名算一個之後最多幾個假名。平假名多半是話（やめてえええ），所以更嚴。 */
+        private const val LONG_KATAKANA_STEM = 4
+        private const val LONG_HIRAGANA_STEM = 3
+        private const val CLAUSE_MARKS = "、。，,"
+        private val REPEATED_WHOLE = Regex("(.{1,2})\\1+")
+        private val TRIPLE = Regex("(.)\\1\\1")
+        private val SAME = Regex("(.)\\1+")
+        private const val SMALL_VOWELS = "ぁぃぅぇぉァィゥェォ"
+        private const val VOWELS = "あいうえおアイウエオ"
 
         /** 一兩個假名連著重複（ざわざわ、ふふふ）。 */
         private val REPEATED = Regex("(.{1,2})\\1")

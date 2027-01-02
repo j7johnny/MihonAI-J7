@@ -274,6 +274,45 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         }
     }
 
+    /** 學到的狀聲詞存的是模型的寫法：轉成畫上去的樣子，給編輯頁顯示。用語字典第一次載入要零點幾秒，不要在主執行緒呼叫。 */
+    fun shown(sound: String): String = toTaiwan(sound, emptyList())
+
+    /** 字典裡的狀聲詞。[raw] 是給下一頁當前文用的（模型的寫法），[target] 是畫上去的。 */
+    private class Sound(val raw: String, val target: String)
+
+    /**
+     * [block]（字是 [text]）整塊就是字典裡的狀聲詞時，它的譯文：先查內建的，再查這部漫畫學到的（見 [SoundEffects]）。
+     * 人名對照表裡有的字不查：那是名字，照對照表交給模型翻。
+     */
+    private fun sound(block: TextBlock, text: String, glossary: Glossary?, simplified: Boolean): Sound? {
+        val key = SoundEffects.key(text) ?: return null
+        if (glossary?.matching(listOf(text))?.isNotEmpty() == true) return null
+        // 字典的譯文沒有標點：原文結尾的驚嘆號、問號接回去
+        val marks = SoundEffects.marks(text)
+        SoundEffects.common(text)?.let { common ->
+            return Sound((if (simplified) converter.t2s(common) else common) + marks, common + marks)
+        }
+        val learned = glossary?.sound(key)?.takeIf { isDrawnSound(block, key) } ?: return null
+        return Sound(learned + marks, toTaiwan(learned, emptyList()) + marks)
+    }
+
+    /**
+     * 模型把 [block]（字是 [source]）翻成 [target]：是狀聲詞、譯文也像樣的話，回傳要記進這部漫畫的字典的那一筆。
+     * 用到人名對照（[terms]）的不學：那個譯法是對照表給的，對照表改了它不能留著。
+     */
+    private fun learnable(block: TextBlock, source: String, target: String, terms: List<Term>): Pair<String, String>? {
+        val key = SoundEffects.key(source) ?: return null
+        if (!isDrawnSound(block, key) || terms.any { it.source in source }) return null
+        return SoundEffects.learnable(key, target)?.let { key to it }
+    }
+
+    /**
+     * 自動學的狀聲詞只認對話框外面、樣子像狀聲詞的字：對話框裡的是台詞和名字，同樣的字意思要看前後文。
+     * 沒有開對話框偵測就分不出來，那時不學也不用。
+     */
+    private fun isDrawnSound(block: TextBlock, key: String): Boolean =
+        settings.detectBubbles.value && block.bubble == null && SoundEffects.isSound(key)
+
     private fun terms(manga: Long?, sources: List<String>, language: SourceLanguage): List<Term> =
         manga?.let { glossaries.get(it).value.matching(sources, language) }.orEmpty()
 
@@ -392,6 +431,7 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         manga: Long?,
         previous: List<PageTranslation>,
         timing: Timings.Record?,
+        learns: Boolean = true,
     ): Pair<List<TranslatedBlock>, List<Term>> {
         val spec = settings.model(language).value
         val started = SystemClock.elapsedRealtime()
@@ -402,30 +442,54 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
         } else {
             blocks.filter { isWorthTranslating(text.getValue(it), language) }
         }
-        val sources = wanted.map(text::getValue)
+        // 整塊就是字典裡的狀聲詞：直接用字典的，不送模型（見 SoundEffects）。
+        // 雲端的模型看得懂前後文，翻得比字典好，照常全部交給它
+        val dictionary = language == SourceLanguage.JAPANESE && !spec.remote
+        val glossary = manga?.let { glossaries.get(it).value }
+        val known = wanted.map { block ->
+            if (dictionary) sound(block, text.getValue(block), glossary, spec.format.simplifiedOutput) else null
+        }
+        val asked = wanted.filterIndexed { index, _ -> known[index] == null }
+        val sources = asked.map(text::getValue)
         val terms = terms(manga, sources, language)
         timing?.update {
-            lines = wanted.size
+            lines = asked.size
+            sounds = wanted.size - asked.size
             sourceChars = sources.sumOf { it.length }
             model = spec.id
         }
         val targets = translate(spec, language, sources, previous, terms, timing)
-        Log.i(TAG, "${wanted.size} blocks: LLM ${SystemClock.elapsedRealtime() - started} ms")
+        Log.i(TAG, "${asked.size} blocks: LLM ${SystemClock.elapsedRealtime() - started} ms")
         // 模型照抄的（英文招牌、記號）不用重畫，保留原圖比較好看
-        val changed = wanted.zip(targets)
+        val answered = asked.zip(targets)
             .filter { (block, target) -> normalized(target) != normalized(text.getValue(block)) }
-        val translated = changed.map { (block, target) ->
+        val answers = answered.iterator()
+        var answer = if (answers.hasNext()) answers.next() else null
+        // 照原本的順序排回去：畫的順序、下一頁拿來當前文的順序都是這個
+        val translated = wanted.mapIndexedNotNull { index, block ->
+            val sound = known[index]
+            val reply = answer?.takeIf { it.first === block }?.second
+            if (reply != null) answer = if (answers.hasNext()) answers.next() else null
+            val raw = sound?.raw ?: reply ?: return@mapIndexedNotNull null
             TranslatedBlock(
                 source = text.getValue(block),
-                target = toTaiwan(target, terms),
-                raw = target,
+                target = sound?.target ?: toTaiwan(raw, terms),
+                raw = raw,
                 box = block.box,
                 vertical = block.vertical,
                 lines = block.corners,
                 bubble = block.bubble,
             )
         }
-        if (manga != null && translated.isNotEmpty()) glossaries.observe(manga, sources, language)
+        if (manga != null && translated.isNotEmpty()) {
+            glossaries.observe(manga, sources, language)
+            if (dictionary && learns) {
+                glossaries.learn(
+                    manga,
+                    answered.mapNotNull { (block, target) -> learnable(block, text.getValue(block), target, terms) },
+                )
+            }
+        }
         // 只記留下來的句子用到的對照，之後 [cached] 才比得出對照表有沒有改過
         val used = terms.filter { term -> translated.any { language.has(it.source, term.source) } }
         return translated to used
@@ -451,7 +515,8 @@ class TranslationEngine(private val context: Context, scope: CoroutineScope) {
                 // 這句話是從上一張圖開始的，所以前文也是上一張的。不算進哪一頁的速度紀錄，另外加總
                 val started = Timings.now()
                 val (blocks, terms) = patiently({ true }) {
-                    translate(band.blocks, language, manga, listOf(above.translation), timing = null)
+                    // 接縫上的字可能還是不完整的，也可能不會被採用：不拿來學狀聲詞
+                    translate(band.blocks, language, manga, listOf(above.translation), timing = null, learns = false)
                 }
                 val seam = PageTranslation(band.joined.pixels.width, band.joined.pixels.height, blocks, terms)
                 val replaces = Seam.replaces(blocks, above.translation, page, band.joined.above)

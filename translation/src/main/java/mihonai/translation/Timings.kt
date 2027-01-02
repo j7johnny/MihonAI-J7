@@ -18,6 +18,9 @@ data class PageTiming(
     var height: Int = 0,
     var blocks: Int = 0,
     var lines: Int = 0,
+
+    /** 查狀聲詞字典得到、沒有送翻譯模型的有幾塊（見 SoundEffects）；不算在 [lines] 裡。 */
+    var sounds: Int = 0,
     var sourceChars: Int = 0,
     var decodeMs: Long = 0,
     var ocrMs: Long = 0,
@@ -58,7 +61,7 @@ data class PageTiming(
     var pipelineEnd: Long? = null,
 ) {
     internal fun line(): String =
-        "key=$key size=${width}x$height blocks=$blocks lines=$lines sourceChars=$sourceChars " +
+        "key=$key size=${width}x$height blocks=$blocks lines=$lines sounds=$sounds sourceChars=$sourceChars " +
             "decodeMs=$decodeMs ocrMs=$ocrMs bubbleMs=$bubbleMs " +
             "llmWaitMs=$llmWaitMs llmLoadMs=$llmLoadMs llmMs=$llmMs " +
             "backend=$backend power=$power model=$model requests=$requests retries=$retries promptChars=$promptChars " +

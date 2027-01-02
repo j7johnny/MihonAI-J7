@@ -128,6 +128,13 @@ private fun Names(manga: Long, padding: PaddingValues) {
     var editing by remember { mutableStateOf<Editing?>(null) }
     var clearing by remember { mutableStateOf(false) }
 
+    // 自動學到的狀聲詞（見 SoundEffects）：存的是模型的寫法，轉成畫上去的樣子再列出來
+    val sounds by produceState(emptyList<Pair<String, String>>(), glossary.sounds) {
+        value = withContext(Dispatchers.Default) {
+            glossary.learnedSounds.map { (key, sound) -> key to ReaderTranslation.engine.shown(sound) }
+        }
+    }
+
     fun change(edit: () -> Unit) {
         editing = null
         scope.launch {
@@ -183,6 +190,33 @@ private fun Names(manga: Long, padding: PaddingValues) {
                     trailingContent = {
                         TextButton(onClick = { scope.launch(Dispatchers.IO) { glossaries.dismiss(manga, name) } }) {
                             Text(stringResource(R.string.mihonai_names_ignore))
+                        }
+                    },
+                )
+            }
+        }
+        if (sounds.isNotEmpty()) {
+            item(key = "sounds") {
+                HorizontalDivider()
+                Text(
+                    text = stringResource(R.string.mihonai_sounds),
+                    modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = stringResource(R.string.mihonai_sounds_note),
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            items(sounds, key = { "sound-${it.first}" }) { (key, sound) ->
+                ListItem(
+                    headlineContent = { Text(sound) },
+                    supportingContent = { Text(key) },
+                    trailingContent = {
+                        TextButton(onClick = { scope.launch(Dispatchers.IO) { glossaries.forgetSound(manga, key) } }) {
+                            Text(stringResource(R.string.mihonai_delete))
                         }
                     },
                 )

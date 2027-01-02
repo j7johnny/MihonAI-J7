@@ -115,6 +115,8 @@
     <string name="mihonai_downloads_start">Translate</string>
     <string name="mihonai_downloads_queued">Waiting</string>
     <string name="mihonai_downloads_done">Translated</string>
+    <string name="mihonai_sounds">Sound effects learned automatically</string>
+    <string name="mihonai_sounds_note">Once the model has translated a sound effect outside the speech bubbles the same way twice, it is kept here and reused in this manga without asking the model again. Delete one that reads badly and the model translates it every time from then on (pages already translated stay as they are).</string>
     <string name="mihonai_downloads_redo">Translate again</string>
     <string name="mihonai_downloads_other_setup">Translated with another model or other settings. Translating again adds a version made with the current settings and keeps the old one</string>
     <string name="mihonai_downloads_failed">Some pages failed</string>

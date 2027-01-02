@@ -115,6 +115,8 @@
     <string name="mihonai_downloads_start">翻譯</string>
     <string name="mihonai_downloads_queued">等待中</string>
     <string name="mihonai_downloads_done">已翻好</string>
+    <string name="mihonai_sounds">自動學到的狀聲詞</string>
+    <string name="mihonai_sounds_note">對話框外面的狀聲詞，翻譯模型翻成同一個詞兩次之後會記在這裡，之後這部漫畫直接照用，不再送去翻。翻得不好的可以刪掉：之後這個詞都交給翻譯模型，不再自動套用（已經翻好的頁不會變）。</string>
     <string name="mihonai_downloads_redo">重翻</string>
     <string name="mihonai_downloads_other_setup">已翻好，用的是別的模型或設定。重翻會照現在的設定另外翻一份，舊的保留</string>
     <string name="mihonai_downloads_failed">有幾頁沒翻成功</string>

@@ -12,6 +12,8 @@ import java.io.File
 /**
  * 一部漫畫的人名對照表。[seen]：翻譯時看到、可能是人名的字，以及看到幾次；給編輯頁當建議。
  * [translated]：翻過這部漫畫。[cleared]：整份清空重來的時間（見 [cleared]），沒有清過是 0。
+ * [sounds]：這部漫畫裡翻譯模型怎麼翻各個狀聲詞、各翻了幾次（見 [SoundEffects]）。
+ * 鑰匙是 [SoundEffects.key]，譯文是模型原本的輸出（還沒轉成台灣用語），去掉了頭尾的標點。
  */
 @Serializable
 data class Glossary(
@@ -19,16 +21,48 @@ data class Glossary(
     val seen: Map<String, Int> = emptyMap(),
     val translated: Boolean = false,
     val cleared: Long = 0,
+    val sounds: Map<String, Map<String, Int>> = emptyMap(),
 ) {
 
-    /** 整份重來：譯名、建議、不再建議的字都拿掉。[now] 是現在的時間（毫秒）。 */
-    fun cleared(now: Long) = Glossary(translated = translated, cleared = now)
+    /** 整份重來：譯名、建議、不再建議的字都拿掉。[now] 是現在的時間（毫秒）。學到的狀聲詞不是人名，留著。 */
+    fun cleared(now: Long) = Glossary(translated = translated, cleared = now, sounds = sounds)
 
     /**
      * 清空之前（在 [translatedAt]）翻好的頁，當時看到的名字跟著清掉了：再看到這一頁時要重新算進建議。
      * 沒有這一步的話，翻好的頁不會再翻，清空之後建議就再也回不來。
      */
     fun relearns(translatedAt: Long) = translatedAt < cleared
+
+    /** 學到的狀聲詞 [key] 的譯文：模型翻得夠一致才算數（見 [SoundEffects.adopted]）。 */
+    fun sound(key: String): String? = sounds[key]?.let(SoundEffects::adopted)
+
+    /**
+     * 翻譯模型剛把這些狀聲詞（[SoundEffects.key] → 譯文）翻出來：記下各翻了幾次。
+     * 同一次翻譯裡一樣的只算一次：同一頁的同一個詞是同一批輸出，翻得一樣不代表什麼。
+     * 已經採用的不會再送模型，所以不會再來；使用者刪掉的（見 [dismissed]）不再學。
+     * 記滿了就把最早記下、還沒採用的那個讓出來；全都採用了就不再記新的。
+     */
+    fun learned(translated: List<Pair<String, String>>): Glossary =
+        copy(
+            sounds = translated.distinct().fold(sounds) { sounds, (key, target) ->
+                val counts = sounds[key].orEmpty()
+                val added = key to counts + (target to (counts[target] ?: 0) + 1)
+                when {
+                    SoundEffects.DISMISSED in counts -> sounds
+                    key in sounds || sounds.size < SoundEffects.MAX_LEARNED -> sounds + added
+                    else -> sounds.entries.firstOrNull { (_, old) ->
+                        SoundEffects.DISMISSED !in old && SoundEffects.adopted(old) == null
+                    }?.let { sounds - it.key + added } ?: sounds
+                }
+            },
+        )
+
+    /** 不要再用、也不要再學這個狀聲詞：模型多半會再翻出同一個詞，只是刪掉的話過兩次又回來了。 */
+    fun dismissed(key: String): Glossary = copy(sounds = sounds + (key to mapOf(SoundEffects.DISMISSED to 1)))
+
+    /** 學到、正在用的狀聲詞（鑰匙 → 譯文），給編輯頁列出來。 */
+    val learnedSounds: List<Pair<String, String>>
+        get() = sounds.keys.mapNotNull { key -> sound(key)?.let { key to it } }.sortedBy { it.first }
 
     /** 還沒收進對照表的建議，常出現的在前。 */
     val suggestions: List<String>
@@ -99,6 +133,14 @@ class GlossaryStore(context: Context) {
             glossary.copy(seen = seen, translated = true)
         }
     }
+
+    /** 見 [Glossary.learned]。 */
+    internal fun learn(manga: Long, translated: List<Pair<String, String>>) {
+        if (translated.isNotEmpty()) change(manga) { it.learned(translated) }
+    }
+
+    /** 見 [Glossary.dismissed]。 */
+    fun forgetSound(manga: Long, key: String) = change(manga) { it.dismissed(key) }
 
     @Synchronized
     private fun change(manga: Long, edit: (Glossary) -> Glossary) {

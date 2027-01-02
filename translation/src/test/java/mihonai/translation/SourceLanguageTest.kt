@@ -41,6 +41,35 @@ class SourceLanguageTest {
         for (sound in listOf("ドドドドド", "ガタッ", "シーン……", "ドガァァン", "ざわざわ", "ふふふ", "ぐっ", "じーっ", "ピピピピ！")) {
             japanese.isSoundEffect(sound) shouldBe true
         }
+        // 拉長的狀聲詞再長也是狀聲詞：翻來覆去就那幾個假名，或片假名裡同一個假名連著三個以上
+        for (sound in listOf(
+            "ゴゴゴゴゴゴゴゴゴゴ",
+            "ザワザワザワザワザワ",
+            "ズガァァァァァァァァン",
+            "うおおおおおおおおおお",
+            "ぎゃあああああああああ！！",
+            "ドドドドドドドドドォォォン",
+        )) {
+            japanese.isSoundEffect(sound) shouldBe true
+        }
+        // 片假名寫的話（外國人、機器人）沒有拉長，照常翻
+        japanese.isSoundEffect("ワタシハニホンゴガワカリマセン") shouldBe false
+        // 拉長尾音的一句話、重複幾次的一句話也照常翻
+        for (speech in listOf(
+            "そうなんですよねえええ",
+            "たすけてえええええ",
+            "やめてえええええええ",
+            "ダレカタスケテェェェ！",
+            "エドワードォォォォォ！！",
+            "タスケテェェェェェ",
+            "こわいこわいこわい",
+            "コロスコロスコロス",
+            "イイ、イイゾ、モットヤレ",
+            "いたい、いたい、いたい！",
+            "いたいいたいいたい",
+        )) {
+            japanese.isSoundEffect(speech) shouldBe false
+        }
         // 畫在圖上的旁白和說明是話，要照常翻（實際被跳過的例子）
         for (speech in listOf(
             "身分は準男爵底辺・貧乏な名ばかり貴族だ",
