@@ -109,6 +109,26 @@ class PageReaderTest {
     }
 
     @Test
+    fun `pieces of one horizontal line are read left to right`() {
+        fun piece(text: String, left: Int, top: Int, right: Int) =
+            OcrLine(text, box(left, top, right, top + 32), 1f, false)
+        // 韓文、英文的一行常被偵測成幾段，上緣差一兩個像素（這是實際讀到的位置）
+        val lines = listOf(
+            piece("밤을", 283, 35, 346),
+            piece("이것만", 75, 36, 165),
+            piece("있으면", 151, 36, 235),
+            piece("새서 최고의 포션을 만들", 74, 69, 348),
+            piece("준비는 다 됐어", 126, 106, 294),
+            piece("오늘", 237, 38, 298),
+        )
+        val bubble = Box(50, 16, 379, 157)
+
+        val blocks = PageReader.group(lines, Bubbles(listOf(bubble), listOf(Box(70, 30, 352, 145))))
+
+        blocks.single().text(SourceLanguage.KOREAN) shouldBe "이것만 있으면 오늘 밤을 새서 최고의 포션을 만들 준비는 다 됐어"
+    }
+
+    @Test
     fun `a single character outside any bubble needs the detector to agree`() {
         val stray = OcrLine("分", box(500, 500, 540, 540), 1f, false)
         val sound = OcrLine("轟", box(800, 500, 900, 600), 1f, false)

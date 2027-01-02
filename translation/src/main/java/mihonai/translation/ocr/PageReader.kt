@@ -125,13 +125,30 @@ class PageReader(
                         (text ?: block) to block.vertical
                     }.values.map { same ->
                         val ordered = if (same.first().vertical) {
-                            same.sortedByDescending { it.box.right }
+                            same.sortedByDescending { it.box.right }.flatMap { it.lines }
                         } else {
-                            same.sortedBy { it.box.top }
+                            rowOrder(same.flatMap { it.lines })
                         }
-                        TextBlock(ordered.flatMap { it.lines }, bubble)
+                        TextBlock(ordered, bubble)
                     }
                 }
+        }
+
+        /**
+         * 橫排的讀法：由上到下；同一列（上下大部分重疊）的由左到右。
+         * 字和字之間有空格的語言，一行常被偵測成幾段，上緣只差一兩個像素：照上緣排的話，一句話的字會前後顛倒。
+         */
+        internal fun rowOrder(lines: List<OcrLine>): List<OcrLine> {
+            val rows = ArrayList<MutableList<OcrLine>>()
+            for (line in lines.sortedBy { it.box.top }) {
+                val row = rows.lastOrNull()?.takeIf { row ->
+                    val first = row.first().box
+                    min(first.bottom, line.box.bottom) - max(first.top, line.box.top) >
+                        min(first.bottom - first.top, line.box.bottom - line.box.top) / 2
+                }
+                if (row != null) row += line else rows += mutableListOf(line)
+            }
+            return rows.flatMap { row -> row.sortedBy { it.box.left } }
         }
 
         private fun Box.holdsCenterOf(o: Box) =

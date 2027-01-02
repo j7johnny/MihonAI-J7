@@ -105,12 +105,20 @@ def texts(svg):
 
 
 # 合成的條漫：一般條漫用的是印刷字體，而上面那部漫畫的韓文版是手寫風的字
+# (名稱, 字體檔, 要不要全部大寫)：英文漫畫的字多半全部大寫
 FONTS = {
-    'ko': [('Gothic', '/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf', False),
-           ('Myeongjo', '/usr/share/fonts/truetype/nanum/NanumMyeongjoBold.ttf', False)],
-    'en': [('Comic', '/usr/share/fonts/truetype/comic-neue/ComicNeue-Bold.ttf', True),
-           ('Sans', '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', False)],
+    'ko': [('Gothic', 'NanumGothicBold.ttf', False), ('Myeongjo', 'NanumMyeongjoBold.ttf', False)],
+    'en': [('Comic', 'ComicNeue-Bold.otf', True), ('Sans', 'DejaVuSans-Bold.ttf', False)],
 }
+
+
+def font(name):
+    """系統裡叫這個名字的字體檔（副檔名不管）；沒有裝就是 None。"""
+    stem = os.path.splitext(name)[0]
+    for folder, _, files in os.walk('/usr/share/fonts'):
+        for file in files:
+            if os.path.splitext(file)[0] == stem: return os.path.join(folder, file)
+    return None
 
 
 def synthetic(sentences, font_path, upper, seed, width=720, size=26):
@@ -203,9 +211,10 @@ def main(work):
                 resized.save(os.path.join(pages, f'full__{name}.jpg'), quality=92)
                 slices(resized, cut, pages, f'strip__{name}')
     for language in STRIPS:
-        for n, (label, path, upper) in enumerate(FONTS[language]):
-            if not os.path.exists(path):
-                print('no font', path)
+        for n, (label, file, upper) in enumerate(FONTS[language]):
+            path = font(file)
+            if path is None:
+                print('no font', file)
                 continue
             half = len(spoken[language]) // 2
             image, drawn = synthetic(spoken[language][n * half:(n + 1) * half], path, upper, seed=n)
