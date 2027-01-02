@@ -222,7 +222,7 @@ object ModelCatalog {
      */
     private val galTranslJ7 = LlmSpec(
         id = "galtransl-v4-4b-j7",
-        name = "GalTransl v4 4B J7 蒸餾版",
+        name = "GalTransl v4 4B J7",
         license = "CC BY-NC-SA 4.0",
         description = R.string.mihonai_model_galtransl4_j7,
         file = ModelFile(

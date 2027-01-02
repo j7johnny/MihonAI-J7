@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.core.content.getSystemService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -88,20 +89,26 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
         setState(spec, ModelState.Missing)
     }
 
-    /** 從使用者選的檔案匯入。依內容（SHA-256）認出是哪個模型，檔名叫什麼都可以；認不出來回傳 null。 */
-    suspend fun import(uri: Uri): ModelSpec? = withContext(Dispatchers.IO) {
-        val temporary = File(directory, "import.tmp")
-        try {
-            val hash = context.contentResolver.openInputStream(uri)?.use { input ->
-                temporary.outputStream().use { copy(input, it) }
-            } ?: throw IOException("Cannot open $uri")
-            val spec = ModelCatalog.owner(hash) ?: return@withContext null
-            val item = spec.files.first { it.sha256 == hash }
-            if (!temporary.renameTo(file(item))) throw IOException("Cannot save ${item.name}")
-            setState(spec, stateOnDisk(spec))
-            spec
-        } finally {
-            temporary.delete()
+    /**
+     * 從使用者選的檔案匯入。依內容（SHA-256）認出是哪個模型，檔名叫什麼都可以；認不出來回傳 null。
+     * 一次只匯入一個（暫存檔只有一個，幾 GB 的檔案要複製很久，使用者等不及再點一次時不能互相蓋掉）；
+     * 開始之後不跟著畫面取消：旋轉螢幕或離開設定頁，檔案還是會匯入完，狀態照樣更新。
+     */
+    suspend fun import(uri: Uri): ModelSpec? = withContext(Dispatchers.IO + NonCancellable) {
+        mutex.withLock {
+            val temporary = File(directory, "import.tmp")
+            try {
+                val hash = context.contentResolver.openInputStream(uri)?.use { input ->
+                    temporary.outputStream().use { copy(input, it) }
+                } ?: throw IOException("Cannot open $uri")
+                val spec = ModelCatalog.owner(hash) ?: return@withContext null
+                val item = spec.files.first { it.sha256 == hash }
+                if (!temporary.renameTo(file(item))) throw IOException("Cannot save ${item.name}")
+                setState(spec, stateOnDisk(spec))
+                spec
+            } finally {
+                temporary.delete()
+            }
         }
     }
 

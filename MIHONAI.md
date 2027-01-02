@@ -64,7 +64,7 @@ App 的套件名稱是 `app.mihon.ai`，可以和 Mihon 並存。要搬資料，
 | 翻譯模型 | 大小 | 記憶體 | 授權 | NPU |
 |---|---|---|---|---|
 | **GalTransl v4 4B**（預設，只會日翻中） | 2.8 GB | 6 GB | CC BY-NC-SA 4.0，**限非商業用途** | 可以 |
-| GalTransl v4 4B J7 蒸餾版（只會日翻中，**只能從檔案匯入**，見下面） | 2.8 GB | 6 GB | CC BY-NC-SA 4.0，**限非商業用途** | 可以 |
+| GalTransl v4 4B J7（蒸餾版，只會日翻中，**只能從檔案匯入**，見下面） | 2.8 GB | 6 GB | CC BY-NC-SA 4.0，**限非商業用途** | 和原版走同一條路，**還沒在手機上試過** |
 | Hy-MT3 1.8B | 1.3 GB | 4 GB | Apache-2.0 | 可以 |
 | PLaMo 3 Translate 0.8B | 0.6 GB | 3 GB | PLaMo Community License | 可以 |
 | PLaMo 3 Translate 2B | 1.7 GB | 4 GB | PLaMo Community License | 可以 |

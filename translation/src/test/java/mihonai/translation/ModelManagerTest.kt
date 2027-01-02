@@ -82,7 +82,7 @@ class ModelManagerTest {
             file = original.file,
         )
         same shouldBe original
-        distilled.name shouldBe "GalTransl v4 4B J7 蒸餾版"
+        distilled.name shouldBe "GalTransl v4 4B J7"
         for (language in SourceLanguage.entries) {
             distilled.supports(language) shouldBe original.supports(language)
         }
