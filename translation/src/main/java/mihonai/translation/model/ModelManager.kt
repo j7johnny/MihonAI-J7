@@ -34,7 +34,8 @@ sealed interface ModelState {
  * 模型檔的下載、匯入與刪除。
  *
  * 這是整個翻譯模組唯一會用到網路的地方：只在使用者按下「下載」時，交給系統的 DownloadManager 抓 [ModelCatalog]
- * 裡的固定網址。漫畫的圖片和文字不會經過這裡。完全不想連網時，可以改用 [import] 從檔案匯入。
+ * 裡的固定網址。漫畫的圖片和文字不會經過這裡。完全不想連網時，可以改用 [import] 從檔案匯入；
+ * 沒有下載位置的模型（[ModelSpec.importOnly]）只能這樣裝。
  */
 class ModelManager(private val context: Context, private val scope: CoroutineScope) {
 
@@ -59,6 +60,8 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
     fun isInstalled(spec: ModelSpec): Boolean = spec.files.all { file(it).length() == it.size }
 
     fun download(spec: ModelSpec) {
+        // 沒有下載位置的模型只能匯入：什麼都不做，也不交給系統一個空的網址
+        if (spec.importOnly) return
         val missing = spec.files.filter { file(it).length() != it.size }
         if (directory.usableSpace < missing.sumOf { it.size } + SPARE_BYTES) {
             setState(spec, ModelState.Failed(REASON_SPACE))
@@ -92,8 +95,7 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
             val hash = context.contentResolver.openInputStream(uri)?.use { input ->
                 temporary.outputStream().use { copy(input, it) }
             } ?: throw IOException("Cannot open $uri")
-            val spec = ModelCatalog.all.firstOrNull { spec -> spec.files.any { it.sha256 == hash } }
-                ?: return@withContext null
+            val spec = ModelCatalog.owner(hash) ?: return@withContext null
             val item = spec.files.first { it.sha256 == hash }
             if (!temporary.renameTo(file(item))) throw IOException("Cannot save ${item.name}")
             setState(spec, stateOnDisk(spec))
@@ -144,6 +146,8 @@ class ModelManager(private val context: Context, private val scope: CoroutineSco
     private class Download(val id: Long, val file: ModelFile, val status: Int, val bytes: Long, val reason: Int)
 
     private fun activeDownloads(spec: ModelSpec): List<Download> {
+        // 沒有下載位置的不會有下載中的檔案；空的網址也不能拿去對系統的下載清單
+        if (spec.importOnly) return emptyList()
         val byUrl = spec.files.associateBy { it.url }
         return buildList {
             downloads.query(DownloadManager.Query())?.use { cursor ->

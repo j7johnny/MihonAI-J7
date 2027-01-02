@@ -182,7 +182,11 @@ class NpuTest {
         val files = ModelCatalog.all.flatMap { it.files }
         ModelCatalog.all.map { it.id }.toSet().size shouldBe ModelCatalog.all.size
         files.map { it.name }.toSet().size shouldBe files.size
-        files.all { Regex("[0-9a-f]{64}").matches(it.sha256) && Regex("/resolve/[0-9a-f]{40}/") in it.url } shouldBe
+        // 匯入是靠內容認檔案的：兩個檔案的 SHA-256 一樣就分不出是誰的
+        files.map { it.sha256 }.toSet().size shouldBe files.size
+        files.all { Regex("[0-9a-f]{64}").matches(it.sha256) } shouldBe true
+        // 有下載位置的都固定在某個 commit；沒有的（只能匯入）網址是空的，不能是別的寫法
+        files.all { it.url.isEmpty() || Regex("^https://huggingface\\.co/.+/resolve/[0-9a-f]{40}/") in it.url } shouldBe
             true
     }
 }

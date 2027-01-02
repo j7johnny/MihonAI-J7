@@ -746,6 +746,10 @@ private fun ModelItem(
                     val size = Formatter.formatShortFileSize(context, spec.totalSize)
                     Text(stringResource(R.string.mihonai_model_info, size, spec.license))
                 }
+                // 沒有下載位置的模型：還沒匯入時寫出要放哪個檔案、用哪個按鈕
+                if (spec.importOnly && state != ModelState.Installed) {
+                    Text(stringResource(R.string.mihonai_import_only, spec.files.first { it.url.isEmpty() }.name))
+                }
                 when (state) {
                     is ModelState.Downloading -> LinearProgressIndicator(
                         progress = { state.bytes.toFloat() / state.total },
@@ -774,8 +778,11 @@ private fun ModelItem(
                     Text(stringResource(R.string.mihonai_cancel))
                 }
                 ModelState.Verifying -> {}
-                else -> TextButton(onClick = { models.download(spec) }) {
-                    Text(stringResource(R.string.mihonai_download))
+                // 沒有下載位置的不給「下載」，要用下面的「從檔案匯入模型」
+                else -> if (!spec.importOnly) {
+                    TextButton(onClick = { models.download(spec) }) {
+                        Text(stringResource(R.string.mihonai_download))
+                    }
                 }
             }
         },

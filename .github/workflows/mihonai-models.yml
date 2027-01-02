@@ -79,6 +79,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # galtransl-v4-4b-j7 沒有下載位置（只能從檔案匯入），這裡抓不到檔案，不能放進來
         model:
           - galtransl-v4-4b
           - hy-mt3-1.8b

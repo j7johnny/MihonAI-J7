@@ -27,6 +27,7 @@
     <string name="mihonai_imported">Import complete</string>
     <string name="mihonai_import_unknown">Some files are not one of the models listed here</string>
     <string name="mihonai_import_failed">Import failed</string>
+    <string name="mihonai_import_only">No download link. Copy %1$s to the device, then pick it with “Import model from file” below.</string>
     <string name="mihonai_ahead">Translate %1$d pages ahead</string>
     <string name="mihonai_translated">Translated pages</string>
     <string name="mihonai_translated_summary">See how much is translated, for which manga and with which settings, and delete some or all of it. Changing settings never removes translated pages; delete the old ones here to have them translated again with the new settings.</string>
@@ -52,6 +53,7 @@
     <string name="mihonai_model_ocr_manga">Trained on manga: reads vertical bubbles column by column and most handwritten sound effects. Recommended.</string>
     <string name="mihonai_model_ocr_small">The official general-purpose version. Better for printed text such as signs and documents, slower.</string>
     <string name="mihonai_model_galtransl4">Made for manga and visual novels, Japanese only. Most natural dialogue for its size. Recommended.</string>
+    <string name="mihonai_model_galtransl4_j7">GalTransl v4 4B after learning from Sakura 14B. Slightly better than the original in blind tests on a PC, and drops lines less often. Not yet verified on a phone; import from file only for now.</string>
     <string name="mihonai_model_hymt3">Translation model. Fast and small, also reads other languages; more literal.</string>
     <string name="mihonai_model_plamo_small">Translation model. The smallest and fastest, literal in long sentences.</string>
     <string name="mihonai_model_plamo">Translation model from Japan, understands context.</string>

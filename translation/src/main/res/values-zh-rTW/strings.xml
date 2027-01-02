@@ -27,6 +27,7 @@
     <string name="mihonai_imported">匯入完成</string>
     <string name="mihonai_import_unknown">有檔案不是這裡列出的模型</string>
     <string name="mihonai_import_failed">匯入失敗</string>
+    <string name="mihonai_import_only">沒有下載位置。把 %1$s 放進手機，再用下面的「從檔案匯入模型」選它。</string>
     <string name="mihonai_ahead">預先翻譯後面 %1$d 頁</string>
     <string name="mihonai_translated">已翻譯的內容</string>
     <string name="mihonai_translated_summary">看翻了多少、是哪些漫畫的、用什麼設定翻的，挑一部分或全部刪掉。改設定不會讓翻好的頁消失；想照新的設定重翻，在這裡把舊的刪掉。</string>
@@ -52,6 +53,7 @@
     <string name="mihonai_model_ocr_manga">專門用漫畫訓練：直排對話框一欄一欄讀，手寫的狀聲詞多半也讀得到。建議用這個。</string>
     <string name="mihonai_model_ocr_small">官方的一般版本，適合印刷字較多的頁面，速度較慢。</string>
     <string name="mihonai_model_galtransl4">漫畫、視覺小說專用，只會日翻中。同樣大小裡台詞最自然，建議用這個。</string>
+    <string name="mihonai_model_galtransl4_j7">GalTransl v4 4B 向 Sakura 14B 學習後的版本。電腦上盲測比原版略好，譯文少行的情況較少。還沒在手機上驗證，目前只能從檔案匯入。</string>
     <string name="mihonai_model_hymt3">翻譯專用。又小又快，日文以外也能翻；用詞較直譯。</string>
     <string name="mihonai_model_plamo_small">翻譯專用。最小最快，長句比較直譯。</string>
     <string name="mihonai_model_plamo">日本公司做的翻譯模型，會參考前文。</string>

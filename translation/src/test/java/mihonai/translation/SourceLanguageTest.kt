@@ -130,9 +130,16 @@ class SourceLanguageTest {
         ModelCatalog.ocr("pp-ocrv5-korean", SourceLanguage.JAPANESE) shouldBe ModelCatalog.mangaOcr
         for (language in listOf(SourceLanguage.KOREAN, SourceLanguage.ENGLISH)) {
             val offered = ModelCatalog.llms.filter { it.supports(language) }.map { it.id }
-            offered.size shouldBe ModelCatalog.llms.size - 4
-            for (japaneseOnly in listOf("galtransl-v4-4b", "galtransl-7b-v3.7", "sakura-14b-v2", "sakura-14b-v2-npu")) {
-                offered shouldNotContain japaneseOnly
+            offered.size shouldBe ModelCatalog.llms.size - 5
+            val japaneseOnly = listOf(
+                "galtransl-v4-4b",
+                "galtransl-v4-4b-j7",
+                "galtransl-7b-v3.7",
+                "sakura-14b-v2",
+                "sakura-14b-v2-npu",
+            )
+            for (each in japaneseOnly) {
+                offered shouldNotContain each
             }
         }
         ModelCatalog.ocrs.filter { it.supports(SourceLanguage.KOREAN) } shouldContainExactly

@@ -6,7 +6,10 @@ import mihonai.translation.SourceLanguage
 import mihonai.translation.llm.PromptFormat
 import mihonai.translation.ocr.PaddleParams
 
-/** 模型的一個檔案。[sha256] 用來確認下載或匯入的檔案完整、沒有被換過。 */
+/**
+ * 模型的一個檔案。[sha256] 用來確認下載或匯入的檔案完整、沒有被換過。
+ * [url] 是空的代表沒有下載位置：這個檔案只能從檔案匯入（見 [ModelSpec.importOnly]）。
+ */
 data class ModelFile(val name: String, val url: String, val size: Long, val sha256: String)
 
 sealed interface ModelSpec {
@@ -16,6 +19,9 @@ sealed interface ModelSpec {
     val description: Int
     val files: List<ModelFile>
     val totalSize: Long get() = files.sumOf { it.size }
+
+    /** 有檔案沒有下載位置：不能下載，只能自己把檔案放進手機再匯入（ModelManager.import）。 */
+    val importOnly: Boolean get() = files.any { it.url.isEmpty() }
 
     /** 讀得懂（文字辨識）或會翻（翻譯模型）這個語言。 */
     fun supports(language: SourceLanguage): Boolean
@@ -204,6 +210,26 @@ object ModelCatalog {
             2_823_707_232,
             "2458cd336abc86d91f37df1a4375d59b96d32012fe6382c8265e640e84cea204",
             "Galtransl-v4-4B-2601-Q5_K_S.gguf",
+        ),
+        format = PromptFormat.GALTRANSL,
+        minimumRam = 5 * GIB,
+    )
+
+    /**
+     * [galTransl] 向 Sakura 14B 學習（蒸餾）後的版本，自己微調的（見 MIHONAI.md 的「J7 蒸餾版」）。
+     * 格式、大小、提示和原版相同，只有代號和檔案不一樣，所以翻好的頁和原版分開存。
+     * 檔案還沒有放在任何網路位置，網址是空的：只能從檔案匯入。之後有了下載位置，把網址填上就能下載。
+     */
+    private val galTranslJ7 = LlmSpec(
+        id = "galtransl-v4-4b-j7",
+        name = "GalTransl v4 4B J7 蒸餾版",
+        license = "CC BY-NC-SA 4.0",
+        description = R.string.mihonai_model_galtransl4_j7,
+        file = ModelFile(
+            name = "galtransl4b-distill5-x-e1-Q5_K_S.gguf",
+            url = "",
+            size = 2_823_714_656,
+            sha256 = "6436b9c61047149fdf3dcc2f67e325c2e3c75e7ff4c3ffa80691dc846d17ae27",
         ),
         format = PromptFormat.GALTRANSL,
         minimumRam = 5 * GIB,
@@ -413,9 +439,10 @@ object ModelCatalog {
         minimumRam = 14 * GIB,
     )
 
-    /** 第一個是預設；其他由小到大。 */
+    /** 第一個是預設，它的蒸餾版接在後面；其他由小到大。 */
     val llms = listOf(
         galTransl,
+        galTranslJ7,
         hyMt3,
         plamoSmall,
         plamo,
@@ -448,6 +475,9 @@ object ModelCatalog {
     /** 可以選來翻譯的：手機上跑的 [llms]，加上 [cloud]。 */
     val translators = llms + cloud
     val all: List<ModelSpec> = ocrs + llms
+
+    /** 內容的 SHA-256 是 [sha256] 的檔案是哪個模型的（從檔案匯入時靠它認檔案）；清單裡沒有就是 null。 */
+    fun owner(sha256: String): ModelSpec? = all.firstOrNull { spec -> spec.files.any { it.sha256 == sha256 } }
 
     /** [id] 沒有這個模型、或它不會 [language] 時，用那個語言的預設。 */
     fun ocr(id: String, language: SourceLanguage = SourceLanguage.JAPANESE): OcrSpec =
